@@ -939,6 +939,10 @@ app.post("/api/push/subscribe", requireLogin, async (req, res) => {
     return res.status(400).json({ error: "Ungültige Anmeldung für Benachrichtigungen." });
   }
   if (sub.endpoint.length > 1000) return res.status(400).json({ error: "Ungültige Anmeldung für Benachrichtigungen." });
+  // Die App meldet das Geraet bei jedem Start still erneut an - protokolliert wird nur ein wirklich neues Geraet
+  // (oder ein Wechsel des Besitzers auf demselben Geraet)
+  const existing = await db.get("SELECT player_id FROM push_subscriptions WHERE endpoint = ?", [sub.endpoint]);
+  const isNewForPlayer = !existing || existing.player_id !== req.playerId;
   // Pro Geraet (endpoint) genau ein Eintrag - meldet sich auf demselben Geraet jemand anderes an, wechselt der Besitzer
   await db.run(
     `INSERT INTO push_subscriptions (player_id, endpoint, p256dh, auth) VALUES (?, ?, ?, ?)
@@ -946,7 +950,7 @@ app.post("/api/push/subscribe", requireLogin, async (req, res) => {
     [req.playerId, sub.endpoint, sub.keys.p256dh, sub.keys.auth]
   );
   await db.run("INSERT OR IGNORE INTO notify_prefs (player_id) VALUES (?)", [req.playerId]);
-  await logActivity(await actorOf(req), "konto", "Benachrichtigungen auf einem Gerät eingeschaltet");
+  if (isNewForPlayer) await logActivity(await actorOf(req), "konto", "Benachrichtigungen auf einem Gerät eingeschaltet");
   res.json({ ok: true });
 });
 
