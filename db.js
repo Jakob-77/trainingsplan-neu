@@ -14,7 +14,9 @@ if (!url) {
   );
 }
 
-const client = createClient({ url, authToken });
+// Ohne Adresse wuerde createClient sofort abstuerzen und die App nur "Fehler" zeigen. Stattdessen startet der Server
+// und meldet bei jeder Anfrage verstaendlich, was fehlt (typisch fuer Vercel-Vorschauen ohne Umgebungsvariablen).
+const client = url ? createClient({ url, authToken }) : null;
 
 async function run(sql, args = []) {
   return client.execute({ sql, args });
@@ -216,4 +218,4 @@ function initSchema() {
   return schemaPromise;
 }
 
-module.exports = { client, run, get, all, batch, initSchema };
+module.exports = { configured: !!client, client, run, get, all, batch, initSchema };

@@ -43,6 +43,9 @@ app.use((req, res, next) => {
 // Datenbank-Tabellen bei Bedarf anlegen (einmalig pro kaltem Start der Funktion,
 // bei warmen Aufrufen wird das gecachte Promise sofort aufgeloest)
 app.use(async (req, res, next) => {
+  if (!db.configured) {
+    return res.status(500).json({ error: "Dieser Version fehlen die Zugangsdaten zur Datenbank (TURSO_DATABASE_URL in Vercel)." });
+  }
   try {
     await db.initSchema();
     next();

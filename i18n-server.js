@@ -4,6 +4,7 @@
 
 const ERRORS = {
   "Datenbank ist gerade nicht erreichbar.": "The database is currently unavailable.",
+  "Dieser Version fehlen die Zugangsdaten zur Datenbank (TURSO_DATABASE_URL in Vercel).": "This version is missing the database credentials (TURSO_DATABASE_URL in Vercel).",
   "Nicht angemeldet.": "Not signed in.",
   "Nur fuer Trainer verfuegbar.": "Only available to coaches.",
   "Das Vereinswort stimmt nicht. Bitte beim Trainer nachfragen.": "The club word is wrong. Please ask your coach.",
