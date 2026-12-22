@@ -3,6 +3,10 @@
 Web-App für den Verein: Trainingsanmeldung (Zusage / Vielleicht / Absage mit Pflicht-Begründung),
 Übersicht pro Training und Teilnahme-Statistik. Als PWA installierbar (Icon am Handy-Startbildschirm).
 
+## Neu in Version 3.1
+
+- **Spielplan automatisch vom ÖFB** (siehe Abschnitt „Spielplan“).
+
 ## Neu in Version 3.0
 
 - **Neues Aussehen** in den Farben des Vereinswappens, heller und dunkler Modus, Menü am unteren Bildschirmrand,
@@ -117,6 +121,7 @@ fonts/                                Schriften (Sofia Sans, freie Lizenz)
 api/index.js                          Die komplette Backend-Logik als eine Vercel-Funktion
 db.js                                 Datenbankzugriff (Turso)
 i18n.js, i18n-server.js                Übersetzung Deutsch/Englisch (Oberfläche bzw. Server-Meldungen und Protokoll)
+oefb.js                               Spielplan vom ÖFB (Kalender-Abo lesen und abgleichen)
 push.js                               Benachrichtigungen (Web-Push): Einstellungen, Texte, Versand, zeitgesteuerte Prüfung
 auth.js                               Login über signiertes Cookie
 dev-server.js                         Nur für lokale Tests, auf Vercel nicht verwendet
@@ -178,19 +183,17 @@ Statistik nicht ewig weiterzählt, gibt es ein Saison-Konzept:
 
 ## Spielplan
 
-Ein automatischer Abruf von der öffentlichen Spielplan-Seite fan.at wurde ausprobiert. Anders als
-ofv.at und ligaportal.at (die automatisierte Zugriffe aktiv blockieren) lässt fan.at den Abruf
-zwar zu, baut seine Inhalte aber erst per JavaScript im Browser zusammen — ein normaler
-Server-Abruf (wie ihn diese App macht) bekommt deshalb nur eine leere Seiten-Hülle ohne die
-eigentlichen Spieldaten zu sehen. Das ist keine Kleinigkeit, die sich mit einer Regel-Anpassung
-beheben ließe, sondern eine grundsätzliche technische Grenze — eine echte Lösung bräuchte einen
-"Browser im Hintergrund" (z. B. Puppeteer/Chromium), was für dieses Zusatz-Feature unverhältnismäßig
-aufwendig und störanfällig wäre.
+**Automatisch vom ÖFB:** Der ÖFB bietet auf jeder Vereinsseite unter „Termine“ für jede Mannschaft ein Kalender-Abo an
+(`.ics`). Unter Verwaltung → Spielplan → „Mit dem ÖFB verbinden“ übernimmt die App daraus alle Spiele des laufenden
+Fußballjahres (ab 1. Juli) mit Gegner, Uhrzeit, Runde, Sportplatz und Wappen.
 
-Deshalb bewusst einfach gehalten: **Trainer pflegen den Spielplan unter Verwaltung → "Spielplan"**
-(Gegner, Heim/Auswärts, Datum, Uhrzeit, optional Gegner-Logo als Bild-URL, Runde, Schiedsrichter,
-Ort, Hinweis). Das zeitlich nächste eingetragene Spiel erscheint automatisch oben im Trainingsplan
-als Banner mit beiden Vereinslogos und Countdown.
+- Abgeglichen wird höchstens alle 6 Stunden: über den regelmäßigen Aufruf `/api/cron/tick`, beim Öffnen der Verwaltung
+  oder von Hand mit „Abgleichen“.
+- Schon eingetragene Spiele werden übernommen, nicht verdoppelt. Eigene Notizen, Schiedsrichter, Logos und geänderte Namen
+  bleiben stehen; nur was der ÖFB selbst ändert (z. B. eine Verschiebung), wird nachgezogen.
+- Gelöschte ÖFB-Spiele kommen nicht wieder. Streicht der ÖFB ein künftiges Spiel, verschwindet es auch hier.
+- Antwortet der ÖFB nicht, lässt sich die Kalenderdatei herunterladen und in der App auswählen.
+- Der vorgeschlagene Link steht oben in `app.js` (`OEFB_CALENDAR`), die Wappen in `oefb.js` (`LOGOS`).
 
 **Neue Saison eintragen — Massen-Import per JSON:** Unter Verwaltung → Spielplan → "Liste
 importieren" gibt es ein Textfeld für ein JSON-Format, mit dem sich ein ganzer Spielplan
@@ -221,11 +224,6 @@ ganz weggelassen werden. Mehrfaches Importieren derselben Liste erzeugt keine do
 (Duplikat-Schutz über Gegner+Datum+Uhrzeit). Schiedsrichter werden auf fan.at erst nach dem Spiel
 im Nachhinein bekannt gegeben — das Feld bleibt bei zukünftigen Spielen deshalb meist leer.
 
-Falls ihr das doch noch automatisieren wollt, wäre der zuverlässige Weg das offizielle
-"Vereins-Widget" des Oberösterreichischen Fußballverbands (fussballoesterreich.at, Bereich
-Verein → Vereins-Widgets → "Spielplan pro Mannschaft") — das ist speziell zum Einbetten gedacht
-und dafür nicht durch Bot-Schutz blockiert.
-
 ## Funktionsübersicht
 
 **Für alle**
@@ -240,7 +238,7 @@ und dafür nicht durch Bot-Schutz blockiert.
 **Für Trainer (Reiter Verwaltung)**
 - Trainings: einzeln oder als Serie (höchstens 150 auf einmal), bearbeiten, absagen, löschen, Gäste, Antworten eintragen
   (auch nach der Abstimmfrist).
-- Spielplan: einzeln oder als Liste. Spieler: neues Passwort, Trainer-Rechte, löschen.
+- Spielplan: automatisch vom ÖFB, einzeln oder als Liste. Spieler: neues Passwort, Trainer-Rechte, löschen.
 - Optionen: Benachrichtigungen, Saisonen, Sichtbarkeit der Gründe, Vereinswort. Protokoll der letzten 7 Tage.
 - Der letzte Trainer kann seine Rechte nicht abgeben, niemand kann sich selbst löschen.
 

@@ -4,6 +4,7 @@ const bcrypt = require("bcryptjs");
 const db = require("../db");
 const auth = require("../auth");
 const push = require("../push");
+const oefb = require("../oefb");
 const i18n = require("../i18n-server");
 
 const app = express();
@@ -19,7 +20,7 @@ for (const method of ["get", "post", "put", "delete"]) {
       : original(path, ...handlers.map((h) => (req, res, next) => Promise.resolve(h(req, res, next)).catch(next)));
 }
 
-app.use(express.json());
+app.use(express.json({ limit: "1mb" })); // genug fuer eine hochgeladene Kalenderdatei
 app.use((req, res, next) => {
   if (!req.body || typeof req.body !== "object") req.body = {};
   res.setHeader("Cache-Control", "no-store"); // persoenliche Daten nie zwischenspeichern
@@ -1007,6 +1008,7 @@ function publicMatch(row) {
     referee: row.referee,
     round: row.round,
     note: row.note,
+    fromOefb: !!row.external_id,
   };
 }
 
@@ -1113,9 +1115,58 @@ app.put("/api/matches/:id", requireLogin, requireAdmin, async (req, res) => {
 
 app.delete("/api/matches/:id", requireLogin, requireAdmin, async (req, res) => {
   const old = await db.get("SELECT * FROM matches WHERE id = ?", [Number(req.params.id)]);
+  if (old && old.external_id) await oefb.ignoreGame(String(old.external_id)); // sonst kaeme es beim naechsten Abgleich wieder
   await db.run("DELETE FROM matches WHERE id = ?", [Number(req.params.id)]);
   if (old) await logActivity(await actorOf(req), "verwaltung", `Spiel gelöscht: ${matchLabel(old)}`);
   res.json({ ok: true });
+});
+
+// ---------- Spielplan vom ÖFB (Kalender-Abo, siehe oefb.js) ----------
+
+function syncText(r) {
+  const parts = [
+    r.added && `${r.added} neu`,
+    r.adopted && `${r.adopted} vorhandene übernommen`,
+    r.changed && `${r.changed} geändert`,
+    r.removed && `${r.removed} entfernt`,
+  ].filter(Boolean);
+  if (!parts.length) return null;
+  const details = r.details.slice(0, 4).map((d) =>
+    d.kind === "moved"
+      ? `${d.opponent}: ${fmtDateTime(...d.from)} → ${fmtDateTime(...d.to)}`
+      : `${d.opponent} entfernt (${fmtDateTime(...d.from)})`
+  );
+  return `Spielplan vom ÖFB abgeglichen: ${parts.join(", ")}${details.length ? ` – ${details.join("; ")}` : ""}`;
+}
+
+async function runSync(res, actor, work) {
+  try {
+    const r = await work();
+    const text = r && syncText(r);
+    if (text) await logActivity(actor, "verwaltung", text);
+    return res.json({ result: r ? { added: r.added, adopted: r.adopted, changed: r.changed, removed: r.removed } : null, state: oefb.publicState(await oefb.readState()) });
+  } catch (e) {
+    if (!(e instanceof oefb.UserError)) throw e;
+    return res.status(400).json({ error: e.message });
+  }
+}
+
+app.get("/api/oefb", requireLogin, requireAdmin, async (req, res) => {
+  res.json({ state: oefb.publicState(await oefb.readState()) });
+});
+// { url } = verbinden oder Link aendern, { auto: true } = nur wenn faellig, {} = jetzt abgleichen
+app.post("/api/oefb/sync", requireLogin, requireAdmin, async (req, res) => {
+  const url = typeof req.body.url === "string" ? req.body.url : undefined;
+  await runSync(res, await actorOf(req), () => oefb.sync({ url, auto: !!req.body.auto }));
+});
+// Reserveweg: Trainer hat die Kalenderdatei selbst heruntergeladen
+app.post("/api/oefb/file", requireLogin, requireAdmin, async (req, res) => {
+  await runSync(res, await actorOf(req), () => oefb.applyCalendar(String(req.body.text || "")));
+});
+app.delete("/api/oefb", requireLogin, requireAdmin, async (req, res) => {
+  await oefb.writeState({ url: "", team: "", lastTry: null, lastOk: null, error: "", ignored: [] });
+  await logActivity(await actorOf(req), "verwaltung", "Verbindung zum ÖFB-Spielplan getrennt");
+  res.json({ state: oefb.publicState(await oefb.readState()) });
 });
 
 // ---------- Protokoll (nur Trainer) ----------
@@ -1276,6 +1327,14 @@ app.post("/api/notifications/test", requireLogin, requireAdmin, async (req, res)
 // Oeffentlich erreichbar, aber harmlos: es wird nur gesendet, was gerade faellig ist, und jede Benachrichtigung
 // hoechstens einmal pro Training. Ohne Aufruf von aussen gibt es keine zeitgesteuerten Benachrichtigungen.
 async function handleTick(req, res) {
+  // Spielplan mitaktualisieren (hoechstens alle 6 Stunden); ein Fehler dort darf die Benachrichtigungen nie aufhalten
+  try {
+    const r = await oefb.sync({ auto: true });
+    const text = r && syncText(r);
+    if (text) await logActivity({ id: null, name: "System" }, "verwaltung", text);
+  } catch (e) {
+    console.error("ÖFB-Abgleich fehlgeschlagen:", e && e.message);
+  }
   try {
     res.json(await push.tick());
   } catch (e) {

@@ -1,4 +1,4 @@
-const CACHE_NAME = "trainingsplaner-v30";
+const CACHE_NAME = "trainingsplaner-v31";
 const SHELL_FILES = [
   "/",
   "/style.css",

@@ -12,6 +12,10 @@
   // Vereinsfarben stehen ganz oben in style.css (siehe README).
   // ============================================================
   const CLUB_NAME = "TSV Utzenaich";
+  // Kalender-Abo der Kampfmannschaft von der ÖFB-Vereinsseite (Reiter "Termine", Kalender-Symbol neben der Mannschaft).
+  // Nur ein Vorschlag fuer Verwaltung -> Spielplan, dort laesst er sich jederzeit aendern.
+  const OEFB_PAGE = "https://vereine.oefb.at/TsvRaiffeisenUtzenaich/Termine/";
+  const OEFB_CALENDAR = "https://www.fussballoesterreich.at/netzwerk/icalendar/670725461856634215_100092~1997803215349296333-T.ics";
 
   // Beispiel-Format fuer den Spielplan-Import - Platzhalter im Textfeld und "Format kopieren"-Knopf
   const BULK_MATCH_FORMAT_EXAMPLE = "[\n  {\n    \"opponent\": \"FC Musterheim\",\n    \"date\": \"2027-03-14\",\n    \"time\": \"16:00\",\n    \"isHome\": true,\n    \"round\": \"Runde 1\",\n    \"opponentLogoUrl\": \"\",\n    \"ort\": \"\",\n    \"referee\": \"\",\n    \"note\": \"\"\n  }\n]";
@@ -33,7 +37,7 @@
     adminForm: null,        // "training" | "series" | "match" | "import" - welches Formular offen ist
     adminPanel: null,       // { id, kind: "rsvp"|"guests"|"edit"|"cancel" } - was bei einem Training aufgeklappt ist
     rsvpPlayer: null, rsvpFilter: "", rsvpPending: null,
-    editingMatchId: null, showPastMatches: false, allMatches: false,
+    editingMatchId: null, showPastMatches: false, allMatches: false, oefb: null, oefbSetup: false,
     playerOpen: null, playersFilter: "",
     editingSeasonId: null, optOpen: {},
     notifEditing: null, notifCfg: null, notifDefaults: null, notifPlaceholders: null, notifStatus: null, notifAvailable: true,
@@ -68,6 +72,7 @@
     right: '<path d="M9 5l7 7-7 7"/>',
     down: '<path d="M5 9l7 7 7-7"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
+    edit: '<path d="M4 20l1-4.500L16 4.500l3.500 3.500L8.500 19z"/><path d="M13.500 7l3.500 3.500"/>',
     trash: '<path d="M4 7h16M9.500 7V4h5v3M6 7l1 13.500h10L18 7"/>',
     eye: '<path d="M2 12s3.500-6.500 10-6.500S22 12 22 12s-3.500 6.500-10 6.500S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
   };
@@ -294,6 +299,15 @@
   async function loadPlayers() { state.players = (await api("/players")).players; }
   async function loadSeasons() { const d = await api("/seasons"); state.seasons = d.seasons; state.currentSeasonId = d.currentSeasonId; }
   async function loadMatches() { state.matches = (await api("/matches")).matches; }
+  async function loadOefb() { state.oefb = (await api("/oefb")).state; }
+  // Beim Oeffnen der Verwaltung still mitaktualisieren, wenn der letzte Abgleich ueber 6 Stunden her ist
+  async function syncOefbIfDue() {
+    const o = state.oefb;
+    if (!o || !o.url || (o.lastTry && Date.now() - new Date(o.lastTry).getTime() < 6 * 3600 * 1000)) return;
+    try { state.oefb = (await post("/oefb/sync", { auto: true })).state; } catch (e) { await quietly(loadOefb()); }
+    await quietly(loadMatches());
+    if (state.me && state.view === "admin" && !state.viewLoading) render();
+  }
   async function loadStats() {
     const q = state.statsSeasonId === "all" ? "?all=1" : state.statsSeasonId === "current" ? "" : `?seasonId=${state.statsSeasonId}`;
     state.stats = await api(`/stats${q}`);
@@ -310,17 +324,21 @@
   }
   const quietly = (p) => p.catch(() => {}); // Zusatzdaten: ein Fehler hier darf den Rest nie stoeren
 
+  let bootRetry = null;
   async function boot() {
-    state.booting = true; state.bootError = "";
-    render();
+    const retry = !!state.bootError; // beim stillen Wiederholen die Meldung stehen lassen statt zu flackern
+    state.booting = !retry;
+    if (!retry) render();
     try {
       state.me = (await api("/me")).player;
       if (state.me) { if (adoptOrSyncLang()) return; await loadTrainings(); }
       else await loadPublicInfo();
-      state.booting = false;
+      state.booting = false; state.bootError = "";
     } catch (e) {
       // Frueher erschien hier die Anmeldemaske, obwohl nur die Verbindung fehlte
       state.booting = false; state.bootError = e.message;
+      clearTimeout(bootRetry);
+      bootRetry = setTimeout(() => { if (state.bootError) boot(); }, 5000); // von selbst weiterversuchen
     }
     render();
     if (state.me && !state.bootError) loadExtras();
@@ -346,7 +364,7 @@
   const LOADERS = {
     home: async () => {},
     stats: () => Promise.all([loadSeasons(), loadStats()]),
-    admin: () => Promise.all([loadPlayers(), loadMatches(), loadSeasons(), loadNotifConfig(), state.adminSection === "protokoll" ? loadLog() : null]),
+    admin: () => Promise.all([loadPlayers(), loadMatches(), loadSeasons(), loadNotifConfig(), loadOefb().then(() => { syncOefbIfDue(); }), state.adminSection === "protokoll" ? loadLog() : null]),
     profile: async () => {},
   };
   async function go(view, { push = true } = {}) {
@@ -1338,6 +1356,41 @@
       ${field(`${prefix}-logo`, "opponentLogoUrl", tx("Logo des Gegners (Bild-Adresse, optional)"), { value: m.opponentLogoUrl || "", attrs: 'placeholder="https://…" inputmode="url" autocapitalize="off"' })}`;
   }
 
+  // Spielplan automatisch vom ÖFB (offizielles Kalender-Abo der Mannschaft)
+  function renderOefbPanel() {
+    const o = state.oefb || { url: "", team: "", lastOk: null, error: "" };
+    const linkForm = (label) => `
+      <form class="stack" data-form="oefb-connect" data-keep novalidate>
+        ${field("oefb-url", "url", tx("Kalender-Link vom ÖFB"), { value: o.url || OEFB_CALENDAR, attrs: 'inputmode="url" autocapitalize="off" spellcheck="false"' })}
+        ${errBox}<div class="btns"><button class="btn">${label}</button>${o.url ? `<button type="button" class="btn ghost" data-act="oefb-setup">${tx("Abbrechen")}</button>` : ""}</div>
+      </form>`;
+    const help = `
+      <details class="hint-box" ${o.error ? "open" : ""}>
+        <summary>${o.url ? tx("Abgleich klappt nicht?") : tx("Andere Mannschaft oder klappt nicht?")}</summary>
+        <p class="small">${tx("Andere Mannschaft, zum Beispiel die Reserve: Auf der ÖFB-Vereinsseite unter „Termine“ das Kalender-Symbol neben der Mannschaft suchen, den Link kopieren und hier einfügen.")} <a href="${OEFB_PAGE}" target="_blank" rel="noopener">${tx("Vereinsseite öffnen")}</a></p>
+        <p class="small" style="margin-top:8px">${tx("Antwortet der ÖFB nicht: Kalenderdatei am Computer herunterladen und hier auswählen.")} <a href="${esc(o.url || OEFB_CALENDAR)}" target="_blank" rel="noopener">${tx("Datei herunterladen")}</a></p>
+        <label class="btn sm ghost" style="margin:10px 0 14px" for="oefb-file">${tx("Kalenderdatei auswählen")}<input type="file" id="oefb-file" accept=".ics,text/calendar" class="sr-file"></label>
+      </details>`;
+    if (!o.url) {
+      return `<section class="panel stack"><h2>${tx("Spielplan automatisch vom ÖFB")}</h2>
+        <p class="soft">${tx("Einmal verbinden, dann kommen alle Spiele der Kampfmannschaft mit Gegner, Uhrzeit, Runde, Sportplatz und Wappen von selbst. Verschiebungen auch. Schon eingetragene Spiele werden übernommen, nicht verdoppelt.")}</p>
+        ${linkForm(tx("Mit dem ÖFB verbinden"))}${help}</section>`;
+    }
+    return `<section class="panel stack">
+      <div class="panel-head"><div style="min-width:0"><h2>${tx("Spielplan automatisch vom ÖFB")}</h2><p class="soft small">${esc(o.team)}${o.lastOk ? `<br>${tx("Zuletzt abgeglichen: {when}", { when: relTime(o.lastOk) })}` : ""}</p></div>
+        <button type="button" class="btn sm" id="btn-oefb-sync" data-act="oefb-sync">${tx("Abgleichen")}</button></div>
+      ${o.error ? `<div class="error">${esc(o.error)}</div>` : ""}
+      ${state.oefbSetup ? linkForm(tx("Link speichern")) : `<div class="btns"><button type="button" class="btn sm ghost" data-act="oefb-setup">${tx("Mannschaft wechseln")}</button><button type="button" class="btn sm ghost danger" data-act="oefb-disconnect">${tx("Trennen")}</button></div>`}
+      ${help}</section>`;
+  }
+
+  function oefbResultText(r) {
+    if (!r) return "";
+    const parts = [r.added && tx("{n} neu", { n: r.added }), r.adopted && tx("{n} vorhandene übernommen", { n: r.adopted }), r.changed && tx("{n} geändert", { n: r.changed }), r.removed && tx("{n} entfernt", { n: r.removed })].filter(Boolean);
+    return parts.length ? `${tx("Spielplan abgeglichen:")} ${parts.join(", ")}` : tx("Spielplan ist auf dem neuesten Stand");
+  }
+  async function afterOefb(r) { state.oefb = r.state; state.oefbSetup = false; await loadMatches(); render(); return oefbResultText(r.result); }
+
   function adminMatches() {
     const upcoming = upcomingMatches();
     const past = state.matches.filter(matchOver).sort(byTime).reverse();
@@ -1345,8 +1398,9 @@
     const shown = state.allMatches ? upcoming : upcoming.slice(0, LIMIT);
     const row = (m) => state.editingMatchId === m.id
       ? `<form class="stack drawer" data-form="edit-match" data-match="${m.id}" data-keep novalidate>${matchFields(`em-${m.id}`, m)}${errBox}<div class="btns"><button class="btn sm">${tx("Speichern")}</button><button type="button" class="btn sm ghost" data-act="cancel-edit-match">${tx("Abbrechen")}</button></div></form>`
-      : `<div data-match="${m.id}">${matchRow(m, `<div class="btns" style="flex-wrap:nowrap"><button type="button" class="btn sm ghost" data-act="edit-match">${tx("Bearbeiten")}</button><button type="button" class="btn sm ghost danger" data-act="delete-match" aria-label="${tx("Spiel löschen")}" title="${tx("Spiel löschen")}">${icon("trash")}</button></div>`)}</div>`;
+      : `<div data-match="${m.id}">${matchRow(m, `<div class="btns" style="flex-wrap:nowrap"><button type="button" class="btn sm ghost" data-act="edit-match" aria-label="${tx("Bearbeiten")}" title="${tx("Bearbeiten")}">${icon("edit")}</button><button type="button" class="btn sm ghost danger" data-act="delete-match" aria-label="${tx("Spiel löschen")}" title="${tx("Spiel löschen")}">${icon("trash")}</button></div>`)}</div>`;
     return `
+      ${renderOefbPanel()}
       <div class="btns">${formToggle("match", tx("Neues Spiel"))}${formToggle("import", tx("Liste importieren"))}</div>
       ${state.adminForm === "match" ? `<form class="panel stack" data-form="new-match" data-keep novalidate><h2>${tx("Neues Spiel")}</h2>${matchFields("nm", {})}${errBox}<div><button class="btn" id="btn-save-next-match">${tx("Spiel anlegen")}</button></div></form>` : ""}
       ${state.adminForm === "import" ? `
@@ -1589,9 +1643,15 @@
     "past-matches": () => { state.showPastMatches = !state.showPastMatches; render(); },
     "delete-match": async (el) => {
       const m = state.matches.find((x) => x.id === pick(el, "match"));
-      if (!(await ask({ title: tx("Spiel löschen?"), yes: tx("Spiel löschen"), danger: true, bodyHtml: `<p>${esc(m.opponent)}, ${esc(fmtLong(m.date))}</p>` }))) return;
+      if (!(await ask({ title: tx("Spiel löschen?"), yes: tx("Spiel löschen"), danger: true, bodyHtml: `<p>${esc(m.opponent)}, ${esc(fmtLong(m.date))}</p>${m.fromOefb ? `<p class="soft" style="margin-top:8px">${tx("Das Spiel stammt vom ÖFB und kommt beim nächsten Abgleich nicht wieder.")}</p>` : ""}` }))) return;
       await api(`/matches/${m.id}`, { method: "DELETE" });
       await loadMatches(); render(); toast(tx("Spiel gelöscht"));
+    },
+    "oefb-sync": async () => { try { toast(await afterOefb(await post("/oefb/sync"))); } catch (e) { await quietly(loadOefb()); render(); if (!state.oefb.error) throw e; } }, // Fehler steht sonst schon im Kasten
+    "oefb-setup": () => { state.oefbSetup = !state.oefbSetup; render(); },
+    "oefb-disconnect": async () => {
+      if (!(await ask({ title: tx("Verbindung zum ÖFB trennen?"), yes: tx("Verbindung trennen"), danger: true, bodyHtml: `<p>${tx("Alle Spiele bleiben stehen, werden aber nicht mehr automatisch aktualisiert.")}</p>` }))) return;
+      state.oefb = (await api("/oefb", { method: "DELETE" })).state; state.oefbSetup = false; render();
     },
     "copy-format": async (el) => { await copyText(BULK_MATCH_FORMAT_EXAMPLE); el.textContent = tx("Kopiert ✓"); setTimeout(() => { el.textContent = tx("Vorlage kopieren"); }, 2500); },
 
@@ -1757,6 +1817,11 @@
       return done;
     },
 
+    "oefb-connect": async (f) => {
+      const r = await post("/oefb/sync", { url: val(f, "url") });
+      f.reset();
+      return afterOefb(r);
+    },
     "new-season": async (f) => { await post("/seasons", seasonBody(f)); f.reset(); await loadSeasons(); render(); return tx("Saison angelegt"); },
     "edit-season": async (f) => {
       await api(`/seasons/${f.dataset.season}`, { method: "PUT", body: seasonBody(f) });
@@ -1817,6 +1882,9 @@
         state.statsSeasonId = el.value; state.stats = null; render();
         try { await loadStats(); } catch (e) { state.viewError = e.message; }
         if (state.view === "stats") { render(); state.viewError = ""; }
+      } else if (el.id === "oefb-file" && el.files[0]) {
+        try { toast(await afterOefb(await post("/oefb/file", { text: await el.files[0].text() }))); }
+        catch (e) { toast(e.message, true); el.value = ""; }
       } else if (el.dataset.pushPref) {
         const key = el.dataset.pushPref;
         saveSwitch(el, (v) => { state.push.prefs[key] = v; }, (v) => post("/push/prefs", { [key]: v }));

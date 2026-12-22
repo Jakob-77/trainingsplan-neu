@@ -346,6 +346,10 @@ input[type=checkbox].toggle:checked::after{left:23px;}
 .hint-box ol{margin:0 0 10px;padding-left:20px;}
 .url-box{display:block;word-break:break-all;background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:14px;margin:6px 0;user-select:all;}
 
+.hint-box a,.panel a{color:var(--accent);font-weight:650;}
+.sr-file{position:absolute;opacity:0;width:1px !important;height:1px;min-height:0 !important;padding:0 !important;border:0 !important;}
+.btn:focus-within{outline:3px solid var(--accent);outline-offset:2px;}
+
 /* Protokoll */
 .log-day{margin:18px 0 4px;font-weight:750;}
 .log-item{display:flex;gap:12px;padding:8px 0 8px 11px;border-left:4px solid var(--field);border-bottom:1px solid var(--line);font-size:15px;line-height:1.4;}

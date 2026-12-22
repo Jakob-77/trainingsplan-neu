@@ -204,6 +204,9 @@ function initSchema() {
         // Abgesagte Trainings bleiben sichtbar (statt geloescht zu werden) und zaehlen nicht in der Statistik
         ["trainings", "cancelled", "INTEGER NOT NULL DEFAULT 0"],
         ["trainings", "cancel_reason", "TEXT"],
+        // Spiele vom ÖFB-Kalender: feste Spielnummer und zuletzt gelieferte Daten (siehe oefb.js)
+        ["matches", "external_id", "TEXT"],
+        ["matches", "feed_data", "TEXT"],
       ]);
     })();
     // Schlaegt der erste Versuch fehl (Datenbank kurz nicht erreichbar), beim naechsten Aufruf neu versuchen -
