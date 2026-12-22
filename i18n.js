@@ -4,6 +4,8 @@
 (function () {
   "use strict";
   var EN = {
+ "Spiel": "Match",
+ "Spiel bearbeiten": "Edit match",
  "Kalender-Link vom ÖFB": "Calendar link from the ÖFB",
  "Abgleich klappt nicht?": "Sync not working?",
  "Andere Mannschaft oder klappt nicht?": "Different team or not working?",

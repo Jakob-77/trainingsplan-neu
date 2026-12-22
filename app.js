@@ -490,14 +490,22 @@
       </div>`;
   }
 
+  // Trainings und Spiele der gewaehlten Woche, nach Zeit gemischt
+  function weekList(trainings, cardFn, matchActions = () => "") {
+    const from = toISODate(state.weekStart), to = toISODate(addDays(state.weekStart, 6));
+    return trainings.map((t) => ({ date: t.date, time: t.time, html: () => cardFn(t) }))
+      .concat(state.matches.filter((m) => m.date >= from && m.date <= to).map((m) => ({ date: m.date, time: m.time, html: () => weekMatchCard(m, matchActions(m)) })))
+      .sort(byTime).map((x) => x.html());
+  }
+
   // ---------- Startseite: Trainings ----------
 
   function renderHome() {
     const next = getNextTraining();
-    const inWeek = trainingsInWeek().filter((t) => !next || t.id !== next.id);
+    const inWeek = weekList(trainingsInWeek().filter((t) => !next || t.id !== next.id), renderTrainingCard);
     const isThisWeek = toISODate(state.weekStart) === toISODate(thisWeek());
     const nextInWeek = next && toISODate(startOfWeek(localDay(next.date))) === toISODate(state.weekStart);
-    const emptyText = state.trainings.length === 0
+    const emptyText = state.trainings.length === 0 && state.matches.length === 0
       ? (state.me.isAdmin ? tx("Noch keine Trainings eingetragen. Lege sie unter „Verwaltung“ an.") : tx("Noch keine Trainings eingetragen."))
       : nextInWeek ? tx("Sonst kein Training in dieser Woche.") : tx("Kein Training in dieser Woche.");
     return `
@@ -505,7 +513,7 @@
       ${next ? renderHero(next) : ""}
       ${renderMatchCard()}
       ${renderWeekNav(isThisWeek)}
-      ${inWeek.length ? inWeek.map(renderTrainingCard).join("") : `<p class="empty">${emptyText}</p>`}`;
+      ${inWeek.length ? inWeek.join("") : `<p class="empty">${emptyText}</p>`}`;
   }
 
   function renderNotices() {
@@ -649,6 +657,17 @@
         ${rest.length ? `<button type="button" class="link small" data-act="fixtures" aria-expanded="${state.fixturesOpen}">${state.fixturesOpen ? tx("Weitere Spiele ausblenden") : rest.length === 1 ? tx("1 weiteres Spiel anzeigen") : tx("{n} weitere Spiele anzeigen", { n: rest.length })}</button>
           ${state.fixturesOpen ? `<div>${rest.map((x) => matchRow(x)).join("")}</div>` : ""}` : ""}
       </section>`;
+  }
+
+  // Spiel in der Wochenansicht
+  function weekMatchCard(m, actions) {
+    return `
+      <article class="tcard game ${matchOver(m) ? "past" : ""}" data-match="${m.id}">
+        <div class="tline">${dayBlock(m.date)}
+          <div class="tinfo"><b>${esc(m.opponent)}</b><div>${uhr(esc(m.time))}, ${m.isHome ? tx("Heimspiel") : tx("Auswärtsspiel")}${m.round ? `, ${esc(m.round)}` : ""}</div>${m.ort ? `<div>${esc(m.ort)}</div>` : ""}${m.note ? `<div>${esc(m.note)}</div>` : ""}</div>
+          ${actions || (m.opponentLogoUrl ? `<img class="game-logo" src="${esc(m.opponentLogoUrl)}" alt="" loading="lazy">` : `<span class="badge">${tx("Spiel")}</span>`)}
+        </div>
+      </article>`;
   }
 
   function matchRow(m, actions = "") {
@@ -1254,7 +1273,7 @@
   }
 
   function adminTrainings() {
-    const week = trainingsInWeek();
+    const week = weekList(trainingsInWeek(), adminTrainingCard, (m) => `<button type="button" class="btn sm ghost" data-act="goto-match" aria-label="${tx("Spiel bearbeiten")}" title="${tx("Spiel bearbeiten")}">${icon("edit")}</button>`);
     const isThisWeek = toISODate(state.weekStart) === toISODate(thisWeek());
     const days = [["1", tx("Mo"), 1], ["2", tx("Di"), 1], ["3", tx("Mi")], ["4", tx("Do"), 1], ["5", tx("Fr")], ["6", tx("Sa")], ["0", tx("So")]];
     return `
@@ -1275,8 +1294,9 @@
         ${field("series-note", "note", tx("Hinweis (optional)"), { attrs: 'maxlength="500"' })}
         ${errBox}<div><button class="btn" id="btn-create-series">${tx("Serientermine anlegen")}</button></div>
       </form>` : ""}
+      ${renderMatchCard()}
       ${renderWeekNav(isThisWeek)}
-      ${week.length ? week.map(adminTrainingCard).join("") : `<p class="empty">${tx("Kein Training in dieser Woche.")}</p>`}`;
+      ${week.length ? week.join("") : `<p class="empty">${tx("Kein Training in dieser Woche.")}</p>`}`;
   }
 
   function adminTrainingCard(t) {
@@ -1638,6 +1658,14 @@
     },
 
     "edit-match": (el) => { state.editingMatchId = pick(el, "match"); render(); },
+    "goto-match": (el) => {
+      const id = pick(el, "match"), m = state.matches.find((x) => x.id === id);
+      Object.assign(state, { adminSection: "spielplan", adminForm: null, adminPanel: null, editingMatchId: id, allMatches: true });
+      if (matchOver(m)) state.showPastMatches = true;
+      render();
+      const f = document.querySelector(`form[data-match="${id}"]`);
+      if (f) f.scrollIntoView({ block: "center" });
+    },
     "cancel-edit-match": () => { state.editingMatchId = null; render(); },
     "all-matches": () => { state.allMatches = !state.allMatches; render(); },
     "past-matches": () => { state.showPastMatches = !state.showPastMatches; render(); },

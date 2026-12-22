@@ -5,6 +5,7 @@ Web-App für den Verein: Trainingsanmeldung (Zusage / Vielleicht / Absage mit Pf
 
 ## Neu in Version 3.1
 
+- **Spiele in der Wochenansicht:** Das nächste Spiel steht immer oben, alle Spiele erscheinen zusätzlich in ihrer Woche.
 - **Spielplan automatisch vom ÖFB** (siehe Abschnitt „Spielplan“).
 
 ## Neu in Version 3.0

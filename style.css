@@ -218,6 +218,8 @@ textarea{resize:vertical;min-height:74px;display:block;}
 .tcard .tally{margin-top:4px;margin-bottom:-6px;}
 .tcard.past{background:transparent;border:1.5px solid var(--line);}
 .tcard.past .day b{color:var(--soft);}
+.tcard.game{border-left:6px solid var(--accent);padding-left:12px;}
+.game-logo{width:40px;height:44px;object-fit:contain;flex:0 0 auto;}
 .cancelled .day b,.cancelled .tinfo b{text-decoration:line-through;text-decoration-thickness:2px;color:var(--soft);}
 
 /* ---------- Naechstes Spiel ---------- */
@@ -389,6 +391,7 @@ input[type=checkbox].toggle:checked::after{left:23px;}
   .hero{padding:24px 26px 20px;}
   .hero::before{right:-560px;}
   .panel,.tcard,.match{padding-left:22px;padding-right:22px;}
+  .tcard.game{padding-left:16px;}
   .scroll-x{margin:0 -22px;} .matrix th:first-child{padding-left:22px;max-width:220px;}
   .plist{margin:0 -22px;padding:0 22px;}
   .overview ul{grid-template-columns:repeat(3,1fr);}
