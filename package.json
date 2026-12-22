@@ -1,6 +1,6 @@
 {
   "name": "trainingsplaner",
-  "version": "2.19.1",
+  "version": "3.0.0",
   "description": "Trainingsanmeldung und Statistik fuer den Verein - Vercel + Turso Version",
   "scripts": {
     "start": "node dev-server.js",
@@ -11,7 +11,7 @@
     "bcryptjs": "^2.4.3",
     "@libsql/client": "^0.9.0",
     "jsonwebtoken": "^9.0.2",
-    "cookie": "^0.6.0",
+    "cookie": "^0.7.2",
     "web-push": "^3.6.7"
   },
   "devDependencies": {

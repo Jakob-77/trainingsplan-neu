@@ -7,999 +7,769 @@
 
   // ============================================================
   // EINZIGE STELLE, DIE FÜR EINEN ANDEREN VEREIN/EINE ANDERE MANNSCHAFT
-  // GEÄNDERT WERDEN MUSS: der Vereinsname. Wird überall in der App verwendet
-  // (Spiel-Banner, Verwaltung, Info-Popup) - für eine neue, unabhängige
-  // Installation (siehe README, Abschnitt "Für einen anderen Verein/eine
-  // andere Mannschaft nutzen") reicht es, diese eine Zeile anzupassen.
-  // Das Vereinslogo wird separat über die Dateien in /icons/ ausgetauscht.
+  // GEÄNDERT WERDEN MUSS: der Vereinsname. Wird überall in der App verwendet.
+  // Das Vereinslogo wird über die Dateien in /icons/ ausgetauscht, die
+  // Vereinsfarben stehen ganz oben in style.css (siehe README).
   // ============================================================
   const CLUB_NAME = "TSV Utzenaich";
 
-  // Beispiel-Format fuer den Spielplan-Massenimport - wird sowohl als Platzhalter im Textfeld
-  // als auch beim "Format kopieren"-Button verwendet, damit beides garantiert identisch bleibt.
+  // Beispiel-Format fuer den Spielplan-Import - Platzhalter im Textfeld und "Format kopieren"-Knopf
   const BULK_MATCH_FORMAT_EXAMPLE = "[\n  {\n    \"opponent\": \"FC Musterheim\",\n    \"date\": \"2027-03-14\",\n    \"time\": \"16:00\",\n    \"isHome\": true,\n    \"round\": \"Runde 1\",\n    \"opponentLogoUrl\": \"\",\n    \"ort\": \"\",\n    \"referee\": \"\",\n    \"note\": \"\"\n  }\n]";
 
+  // ---------- Zustand ----------
+
   const state = {
-    me: null,
-    trainings: [],
-    players: [],
-    stats: null,
-    view: "home",
-    loading: true,
-    deferredInstallPrompt: null,
-    installDismissed: false,
-    openOverview: {}, // trainingId -> Übersichtsdaten, wenn geladen/aufgeklappt
-    weekStart: null,   // Date (Montag 00:00) - welche Woche gerade angezeigt wird
-    reasonBoxOpen: {}, // trainingId -> true, waehrend eine Notiz/ein Grund gerade eingegeben wird
-    reasonPendingStatus: {}, // trainingId -> "vielleicht"|"absage", waehrend diese Box offen ist (leer = Zusage-Notiz)
-    matches: [],       // Spielplan (manuell gepflegt), rein informativ - App laeuft auch ohne
-    reasonsTrainerOnly: false, // global: Gruende bei Vielleicht/Absage nur fuer Trainer sichtbar
-    clubWordRequired: null, // Login-Maske: true = Feld zeigen, false = nicht, null = unbekannt (Feld sicherheitshalber zeigen)
-    clubWord: "", // nur Trainer: aktuell festgelegtes Vereinswort
-    editingSeasonId: null, // welche Saison gerade in Verwaltung → Optionen bearbeitet wird
-    push: {
-      supported: false, standalone: false, isIOS: false, permission: "default", subscribed: false,
-      available: false, publicKey: null, types: {}, prefs: { reminder: true, change: true, summary: true },
-      isAdmin: false, busy: false, error: "",
-    },
-    optOpen: {}, // welche Bereiche in Verwaltung → Optionen aufgeklappt sind
-    notifEditing: null, // welcher Benachrichtigungstext gerade bearbeitet wird
-    notifCfg: null, // Trainer: Einstellungen der Benachrichtigungen (null = noch nicht geladen)
-    notifDefaults: null,
-    notifPlaceholders: null,
-    notifStatus: null,
-    notifAvailable: true,
-    logEntries: null, // Protokoll (nur Trainer), null = noch nicht geladen
-    logError: "",
-    logFilter: "alle", // alle | rsvp | verwaltung | konto
-    logShown: 150, // wie viele Eintraege gerade angezeigt werden
-    adminSection: "trainings", // Unterbereich der Verwaltung: trainings | spielplan | spieler | optionen
-    showMatchBanner: true, // vom Server geladene Einstellung - Trainer koennen die Spielvorschau ausblenden
-    playersListOpen: false, // Spielerliste in der Verwaltung ist bei vielen Spielern lang - eingeklappt starten
-    playersFilter: "",
-    adminRsvpFeedback: {}, // trainingId -> Bestaetigungstext, muss ein render() (fuer frische Zaehler) ueberleben
-    editingTrainingId: null, // welches Training gerade in der Verwaltung bearbeitet wird
-    editingMatchId: null, // welches Spiel gerade in der Verwaltung bearbeitet wird
-    seasons: [],
-    currentSeasonId: null, // von Server ermittelt: welche Saison "heute" gerade laeuft
-    statsSeasonId: "current", // "current" | "all" | <id> - was in der Statistik ausgewaehlt ist
-    statsMatrixExpanded: false, // Tag-Matrix zeigt standardmaessig nur die letzten 15 Trainings (sonst bei 50+ zu breit)
-    showPastMatches: false, // Spielplan in der Verwaltung: vergangene Spiele standardmaessig ausgeblendet
-    matchesListOpen: false, // Spielplan-Liste startet eingeklappt, wie die Spielerliste
+    booting: true, bootError: "",
+    me: null, clubWordRequired: null, authMode: "login",
+    view: "home", viewLoading: false, viewError: "",
+    trainings: [], matches: [], players: [], stats: null, seasons: [], currentSeasonId: null,
+    showMatchBanner: true, reasonsTrainerOnly: false, clubWord: "",
+    weekStart: null,        // Montag der gerade angezeigten Woche
+    openOverview: {},       // trainingId -> geladene Uebersicht (aufgeklappt)
+    reasonOpen: {},         // trainingId -> "vielleicht" | "absage" | "note", waehrend ein Grund/eine Notiz eingegeben wird
+    fixturesOpen: false,
+    statsSeasonId: "current", statsMode: "rank", matrixAll: false,
+    adminSection: "trainings",
+    adminForm: null,        // "training" | "series" | "match" | "import" - welches Formular offen ist
+    adminPanel: null,       // { id, kind: "rsvp"|"guests"|"edit"|"cancel" } - was bei einem Training aufgeklappt ist
+    rsvpPlayer: null, rsvpFilter: "", rsvpPending: null,
+    editingMatchId: null, showPastMatches: false, allMatches: false,
+    playerOpen: null, playersFilter: "",
+    editingSeasonId: null, optOpen: {},
+    notifEditing: null, notifCfg: null, notifDefaults: null, notifPlaceholders: null, notifStatus: null, notifAvailable: true,
+    logEntries: null, logError: "", logFilter: "alle", logShown: 150, logRetentionDays: 7,
+    push: { supported: false, standalone: false, isIOS: false, permission: "default", subscribed: false, available: false, publicKey: null, types: {}, prefs: { reminder: true, change: true, summary: true }, isAdmin: false, busy: false, error: "" },
+    installPrompt: null,
   };
 
-  function escapeHtml(str) {
-    if (!str) return "";
-    return str.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  }
+  // Kleine Merker nur fuer dieses Geraet (z. B. "Hinweis ausgeblendet")
+  const store = {
+    get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* privates Fenster */ } },
+  };
 
-  function fmtDate(d) {
-    const dt = new Date(d + "T00:00:00");
-    return dt.toLocaleDateString(I18N.locale(), { weekday: "short", day: "2-digit", month: "2-digit", year: "numeric" });
-  }
+  const $ = (id) => document.getElementById(id);
 
-  function statusLabel(s) {
-    return { zusage: tx("Zusage"), vielleicht: tx("Vielleicht"), absage: tx("Absage") }[s] || tx("Offen");
+  function escapeHtml(v) {
+    return v == null ? "" : String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   }
-  function statusClass(s) {
-    return { zusage: "zusage", vielleicht: "vielleicht", absage: "absage" }[s] || "offen";
+  const esc = escapeHtml;
+
+  const ICONS = {
+    check: '<path d="M4.5 12.5l5 5L19.5 7"/>',
+    question: '<path d="M8 8.5a4 4 0 1 1 5.6 3.7c-1.1.5-1.6 1.2-1.6 2.3v.5"/><path d="M12 19.2v.1"/>',
+    x: '<path d="M6 6l12 12M18 6L6 18"/>',
+    minus: '<path d="M7 12h10"/>',
+    ball: '<circle cx="12" cy="12" r="9.5"/><path d="M12 7.6l4.2 3-1.6 5H9.4l-1.6-5z"/><path d="M12 7.6V2.7M16.2 10.6l4.8-1.4M14.6 15.6l2.8 4.2M9.4 15.6l-2.8 4.2M7.8 10.6L3 9.2"/>',
+    chart: '<path d="M5 20v-7M12 20V4M19 20v-11"/>',
+    clipboard: '<path d="M8 4.5H6a1.5 1.5 0 0 0-1.5 1.5v14A1.5 1.5 0 0 0 6 21.500h12a1.500 1.500 0 0 0 1.500-1.500V6A1.500 1.500 0 0 0 18 4.500h-2"/><rect x="8" y="2.500" width="8" height="4" rx="1"/><path d="M8.500 12h7M8.500 16.500h5"/>',
+    user: '<circle cx="12" cy="8" r="4.500"/><path d="M3.500 21c1-4.500 4.500-6 8.500-6s7.500 1.500 8.500 6"/>',
+    left: '<path d="M15 5l-7 7 7 7"/>',
+    right: '<path d="M9 5l7 7-7 7"/>',
+    down: '<path d="M5 9l7 7 7-7"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    trash: '<path d="M4 7h16M9.500 7V4h5v3M6 7l1 13.500h10L18 7"/>',
+    eye: '<path d="M2 12s3.500-6.500 10-6.500S22 12 22 12s-3.500 6.500-10 6.500S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  };
+  const icon = (name) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
+  const STATUS_ICON = { zusage: "check", vielleicht: "question", absage: "x" };
+  const statusLabel = (s) => ({ zusage: tx("Zusage"), vielleicht: tx("Vielleicht"), absage: tx("Absage") }[s] || tx("Offen"));
+  const statusChip = (s) => `<span class="chip ${s || "plain"}">${s ? icon(STATUS_ICON[s]) : ""}${statusLabel(s)}</span>`;
+  const mark = (s) => { const l = s ? statusLabel(s) : tx("keine Antwort"); return `<span class="mark ${s || ""}" role="img" aria-label="${l}" title="${l}">${icon(s ? STATUS_ICON[s] : "minus")}</span>`; };
+  const spinner = (text) => `<p class="soft"><span class="spinner"></span>${text}</p>`;
+
+  // ---------- Datum/Zeit ----------
+  // Alle Trainingszeiten sind Wiener Ortszeit - auch wenn das Handy gerade in einer anderen Zeitzone ist (Urlaub).
+
+  const TZ = "Europe/Vienna";
+  const dayKey = (d) => new Intl.DateTimeFormat("sv-SE", { timeZone: TZ }).format(d); // JJJJ-MM-TT
+  const todayKey = () => dayKey(new Date());
+  const offsetFmt = new Intl.DateTimeFormat("en-US", { timeZone: TZ, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" });
+  function viennaTime(dateStr, timeStr) {
+    const naive = new Date(`${dateStr}T${timeStr}:00Z`);
+    if (Number.isNaN(naive.getTime())) return naive;
+    const p = {};
+    offsetFmt.formatToParts(naive).forEach((x) => { p[x.type] = Number(x.value); });
+    const shown = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute);
+    return new Date(2 * naive.getTime() - shown);
   }
+  const startOf = (t) => viennaTime(t.date, t.time);
+  const isVotingClosed = (t) => startOf(t).getTime() - Date.now() <= 60 * 60 * 1000; // 1 Stunde vorher gesperrt
 
-  // ---------- Datum/Zeit-Hilfsfunktionen ----------
+  const localDay = (key) => new Date(`${key}T00:00:00`); // reiner Kalendertag, nur zum Rechnen/Formatieren
+  const fmtDay = (key, opts) => { const d = localDay(key); return Number.isNaN(d.getTime()) ? key : d.toLocaleDateString(I18N.locale(), opts); };
+  const fmtDate = (key) => fmtDay(key, { weekday: "short", day: "2-digit", month: "2-digit", year: "numeric" });
+  const fmtLong = (key) => fmtDay(key, { weekday: "long", day: "numeric", month: "long" });
 
-  function trainingDateTime(t) {
-    return new Date(`${t.date}T${t.time}:00`);
+  function toISODate(d) {
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   }
+  function addDays(d, n) { const x = new Date(d); x.setDate(x.getDate() + n); return x; }
+  function startOfWeek(d) {
+    const x = new Date(d); x.setHours(0, 0, 0, 0);
+    return addDays(x, (x.getDay() === 0 ? -6 : 1) - x.getDay());
+  }
+  const thisWeek = () => startOfWeek(localDay(todayKey()));
 
-  function isVotingClosed(t) {
-    return trainingDateTime(t).getTime() - Date.now() <= 60 * 60 * 1000; // 1 Stunde vorher gesperrt
+  function relDay(key) {
+    const diff = Math.round((localDay(key) - localDay(todayKey())) / 864e5);
+    if (diff === 0) return tx("Heute");
+    if (diff === 1) return tx("Morgen");
+    if (diff > 1 && diff < 7) return fmtDay(key, { weekday: "long" });
+    return fmtDay(key, { day: "numeric", month: "numeric" });
   }
 
   function formatCountdown(target) {
     const diff = target.getTime() - Date.now();
-    if (diff <= 0) return tx("hat begonnen / vorbei");
+    if (diff <= 0) return tx("hat begonnen");
     const totalMin = Math.floor(diff / 60000);
-    const days = Math.floor(totalMin / (60 * 24));
-    const hours = Math.floor((totalMin % (60 * 24)) / 60);
-    const mins = totalMin % 60;
-    if (days > 0) return days === 1 ? tx("in 1 Tag {hours} Std.", { hours }) : tx("in {days} Tagen {hours} Std.", { days, hours });
+    const days = Math.floor(totalMin / 1440), hours = Math.floor((totalMin % 1440) / 60), mins = totalMin % 60;
+    if (days > 1) return tx("in {days} Tagen", { days });
+    if (days === 1) return tx("in 1 Tag {hours} Std.", { hours });
     if (hours > 0) return tx("in {hours} Std. {mins} Min.", { hours, mins });
     return tx("in {mins} Min.", { mins });
   }
+  const countdown = (d) => `<span class="num" data-countdown="${d.toISOString()}">${formatCountdown(d)}</span>`;
 
-  function toISODate(d) {
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, "0");
-    const day = String(d.getDate()).padStart(2, "0");
-    return `${y}-${m}-${day}`;
+  function weekLabel(ws) {
+    const we = addDays(ws, 6), diff = Math.round((ws - thisWeek()) / (7 * 864e5));
+    const rel = diff === 0 ? tx("Diese Woche") : diff === 1 ? tx("Nächste Woche") : diff === -1 ? tx("Letzte Woche") : "";
+    const f = (d, o) => d.toLocaleDateString(I18N.locale(), o);
+    const year = we.getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {};
+    const range = `${f(ws, { day: "numeric", month: "long" })} – ${f(we, Object.assign({ day: "numeric", month: "long" }, year))}`;
+    return rel ? `<b>${rel}</b><span class="soft small">${range}</span>` : `<b>${range}</b>`;
   }
 
-  function startOfWeek(d) {
-    const date = new Date(d);
-    date.setHours(0, 0, 0, 0);
-    const day = date.getDay(); // 0=So,1=Mo,...
-    const diff = (day === 0 ? -6 : 1) - day; // auf Montag zurueckrechnen
-    date.setDate(date.getDate() + diff);
-    return date;
-  }
-
-  function addDays(d, n) {
-    const date = new Date(d);
-    date.setDate(date.getDate() + n);
-    return date;
-  }
-
-  function weekRangeLabel(weekStart) {
-    const weekEnd = addDays(weekStart, 6);
-    const f = (d) => d.toLocaleDateString(I18N.locale(), { day: "2-digit", month: "2-digit" });
-    return `${f(weekStart)} – ${f(weekEnd)}.${weekEnd.getFullYear()}`;
-  }
-
-  function getUpcomingSorted(trainings) {
-    const now = Date.now();
-    return trainings
-      .filter((t) => trainingDateTime(t).getTime() >= now)
-      .sort((a, b) => trainingDateTime(a) - trainingDateTime(b));
-  }
-
+  const byTime = (a, b) => (a.date + a.time).localeCompare(b.date + b.time);
   function getNextTraining() {
-    const upcoming = getUpcomingSorted(state.trainings);
-    return upcoming.length > 0 ? upcoming[0] : null;
+    return state.trainings.filter((t) => !t.cancelled && startOf(t).getTime() >= Date.now()).sort(byTime)[0] || null;
   }
+  const matchOver = (m) => startOf(m).getTime() < Date.now(); // unlesbares Datum: gilt als bevorstehend, damit es sichtbar bleibt
+  const upcomingMatches = () => state.matches.filter((m) => !matchOver(m)).sort(byTime);
 
   function ensureDefaultWeek() {
     if (state.weekStart) return;
     const next = getNextTraining();
-    state.weekStart = next ? startOfWeek(trainingDateTime(next)) : startOfWeek(new Date());
+    state.weekStart = next ? startOfWeek(localDay(next.date)) : thisWeek();
+  }
+  function trainingsInWeek() {
+    const from = toISODate(state.weekStart), to = toISODate(addDays(state.weekStart, 6));
+    return state.trainings.filter((t) => t.date >= from && t.date <= to).sort(byTime);
   }
 
-  function trainingsInCurrentWeek() {
-    const startStr = toISODate(state.weekStart);
-    const endStr = toISODate(addDays(state.weekStart, 6));
-    return state.trainings
-      .filter((t) => t.date >= startStr && t.date <= endStr)
-      .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
-  }
-
-  // Live-Countdown aktualisieren, ohne die ganze Seite neu zu rendern
-  // (sonst wuerden offene Texteingaben fuer den Absage-Grund verloren gehen).
   setInterval(() => {
-    document.querySelectorAll("[data-countdown-target]").forEach((el) => {
-      const target = new Date(el.getAttribute("data-countdown-target"));
-      el.textContent = formatCountdown(target);
-    });
+    document.querySelectorAll("[data-countdown]").forEach((el) => { el.textContent = formatCountdown(new Date(el.dataset.countdown)); });
   }, 30000);
 
-  // Offene "Uebersicht"-Aufklapper werden bei jeder anderen Aktion (eigene Abstimmung,
-  // Tab-Wechsel, Wochenwechsel) wieder geschlossen. So zeigt sie nie einen veralteten Stand,
-  // sondern wird beim naechsten Oeffnen frisch vom Server geladen.
-  function closeAllOverviews() {
-    state.openOverview = {};
+  // ---------- Verbindung zum Server ----------
+
+  async function api(path, opts = {}) {
+    let res;
+    try {
+      res = await fetch("/api" + path, {
+        method: opts.method || "GET",
+        headers: { "Content-Type": "application/json", "X-Lang": I18N.lang },
+        body: opts.body ? JSON.stringify(opts.body) : undefined,
+      });
+    } catch (e) {
+      throw Object.assign(new Error(tx("Keine Internetverbindung.")), { offline: true });
+    }
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 503 && data.error === "Offline") throw Object.assign(new Error(tx("Keine Internetverbindung.")), { offline: true });
+    if (res.status === 401 && path !== "/login" && state.me) {
+      // Anmeldung gilt nicht mehr (z. B. Passwort auf einem anderen Geraet geaendert)
+      state.me = null;
+      closeAllOverviews();
+      await loadPublicInfo();
+      render();
+      throw new Error(tx("Bitte melde dich neu an."));
+    }
+    if (!res.ok) throw new Error(data.error || tx("Fehler bei der Anfrage."));
+    return data;
+  }
+  const post = (path, body) => api(path, { method: "POST", body: body || {} });
+
+  // ---------- Meldungen ----------
+
+  let toastTimer = null;
+  function toast(text, isError) {
+    const el = $("toast");
+    el.textContent = text;
+    el.className = `toast show${isError ? " err" : ""}`;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.className = `toast${isError ? " err" : ""}`; }, isError ? 5000 : 2600);
   }
 
-  // ---------- Automatisches Nachladen (Zusagen anderer Spieler sichtbar machen) ----------
-  // Aktualisiert Daumen-Zaehler und offene Uebersichten im Hintergrund:
-  // - alle 45 Sekunden, solange die App sichtbar ist und der Trainings-Tab offen ist
-  // - sofort, wenn die App aus dem Hintergrund zurueckkommt oder man zum Trainings-Tab wechselt
-  // Es wird NICHT nachgeladen, waehrend jemand tippt oder gerade eine eigene Abstimmung laeuft -
-  // so gehen Texteingaben (Absage-Grund) nie verloren und der eigene Status wird nicht ueberschrieben.
-  const AUTO_REFRESH_MS = 45000;
-  let rsvpInFlight = 0;
-  let rsvpVersion = 0;
-  let refreshRunning = false;
-  let lastRefreshAt = 0;
+  // Eigener Bestaetigungsdialog; bodyHtml muss bereits sicher sein. Liefert true/false.
+  function ask({ title, bodyHtml = "", yes, no = tx("Abbrechen"), danger = false }) {
+    const d = $("ask");
+    $("ask-title").textContent = title;
+    $("ask-body").innerHTML = bodyHtml;
+    $("ask-yes").textContent = yes;
+    $("ask-yes").className = `btn${danger ? " danger" : ""}`;
+    $("ask-no").textContent = no;
+    $("ask-no").hidden = !no;
+    return new Promise((resolve) => {
+      let answer = false;
+      $("ask-yes").onclick = () => { answer = true; d.close(); };
+      $("ask-no").onclick = () => d.close();
+      d.onclose = () => resolve(answer);
+      d.showModal();
+    });
+  }
+
+  // ---------- Automatisches Nachladen (Zusagen anderer sichtbar machen) ----------
+  // Alle 45 Sekunden und beim Zurueckkehren in die App - aber nie, waehrend jemand tippt oder gerade abstimmt.
+
+  function closeAllOverviews() { state.openOverview = {}; }
+
+  let rsvpInFlight = 0, rsvpVersion = 0, refreshRunning = false, lastRefreshAt = 0;
 
   function userIsTyping() {
     const el = document.activeElement;
-    const inField = !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT");
-    return inField || Object.keys(state.reasonBoxOpen).length > 0;
+    return (!!el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) || Object.keys(state.reasonOpen).length > 0;
   }
 
   async function refreshTrainingsSilently(minGapMs) {
-    if (refreshRunning || rsvpInFlight > 0) return;
-    if (!state.me || state.loading || state.view !== "home") return;
-    if (document.visibilityState === "hidden" || userIsTyping()) return;
+    const idle = () => state.me && !state.booting && state.view === "home" && rsvpInFlight === 0 && !userIsTyping();
+    if (refreshRunning || !idle() || document.visibilityState === "hidden") return;
     if (minGapMs && Date.now() - lastRefreshAt < minGapMs) return;
     refreshRunning = true;
-    const versionAtStart = rsvpVersion;
+    const version = rsvpVersion;
     try {
-      const data = await api("/trainings");
-      const ids = Object.keys(state.openOverview);
+      // Nur ab der angezeigten Woche bzw. ab heute nachladen - aeltere Trainings aendern sich nicht mehr
+      const from = [todayKey(), toISODate(state.weekStart || thisWeek())].sort()[0];
+      const data = await api(`/trainings?from=${from}`);
       const fresh = {};
-      await Promise.all(ids.map(async (id) => {
+      await Promise.all(Object.keys(state.openOverview).map(async (id) => {
         try { fresh[id] = await api(`/trainings/${id}/overview`); } catch (e) { /* alte Uebersicht behalten */ }
       }));
-      // Waehrend der Anfrage hat sich etwas getan -> Ergebnis verwerfen (naechster Durchlauf holt es nach)
-      if (rsvpInFlight > 0 || versionAtStart !== rsvpVersion) return;
-      if (!state.me || state.loading || state.view !== "home" || userIsTyping()) return;
-
+      if (version !== rsvpVersion || !idle()) return; // inzwischen hat sich etwas getan - naechster Durchlauf holt es nach
       lastRefreshAt = Date.now();
-      let changed = JSON.stringify(state.trainings) !== JSON.stringify(data.trainings);
-      state.trainings = data.trainings;
+      const merged = state.trainings.filter((t) => t.date < from).concat(data.trainings);
+      let changed = JSON.stringify(state.trainings) !== JSON.stringify(merged);
+      state.trainings = merged;
       Object.keys(fresh).forEach((id) => {
-        if (!state.openOverview[id]) return; // wurde inzwischen geschlossen
+        if (!state.openOverview[id]) return;
         if (JSON.stringify(state.openOverview[id]) !== JSON.stringify(fresh[id])) changed = true;
         state.openOverview[id] = fresh[id];
       });
       if (changed) render();
     } catch (e) {
-      // Kurzzeitig offline oder Sitzung abgelaufen - nichts anzeigen, naechster Versuch folgt
+      /* kurz offline - naechster Versuch folgt */
     } finally {
       refreshRunning = false;
     }
   }
-
-  setInterval(() => refreshTrainingsSilently(), AUTO_REFRESH_MS);
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") refreshTrainingsSilently(5000);
-  });
+  setInterval(() => refreshTrainingsSilently(), 45000);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refreshTrainingsSilently(5000); });
   window.addEventListener("pageshow", () => refreshTrainingsSilently(5000));
 
-  async function api(path, opts) {
-    const res = await fetch("/api" + path, {
-      method: (opts && opts.method) || "GET",
-      headers: Object.assign({ "Content-Type": "application/json", "X-Lang": I18N.lang }, (opts && opts.headers) || {}),
-      body: opts && opts.body ? JSON.stringify(opts.body) : undefined,
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || tx("Fehler bei der Anfrage."));
-    return data;
-  }
+  // ---------- Installieren als App ----------
 
-  // ---------- PWA Installations-Hinweis ----------
-
-  window.addEventListener("beforeinstallprompt", (e) => {
-    e.preventDefault();
-    state.deferredInstallPrompt = e;
-    render();
-  });
-
+  window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); state.installPrompt = e; render(); });
+  window.addEventListener("appinstalled", () => { state.installPrompt = null; render(); });
   if ("serviceWorker" in navigator) {
-    window.addEventListener("load", () => {
-      navigator.serviceWorker.register("/sw.js").catch(() => {});
-    });
-  }
-
-  function renderInstallHint() {
-    if (!state.deferredInstallPrompt || state.installDismissed) return "";
-    return `
-      <div class="install-hint">
-        <span>${tx("📲 Diese Seite kann als App auf dem Startbildschirm installiert werden.")}</span>
-        <span>
-          <button class="small" id="btn-install">${tx("Installieren")}</button>
-          <button class="small secondary" id="btn-install-dismiss">${tx("Nicht jetzt")}</button>
-        </span>
-      </div>`;
-  }
-
-  function bindInstallHint() {
-    const btn = document.getElementById("btn-install");
-    if (btn) {
-      btn.onclick = async () => {
-        state.deferredInstallPrompt.prompt();
-        await state.deferredInstallPrompt.userChoice;
-        state.deferredInstallPrompt = null;
-        render();
-      };
-    }
-    const dismiss = document.getElementById("btn-install-dismiss");
-    if (dismiss) dismiss.onclick = () => { state.installDismissed = true; render(); };
+    window.addEventListener("load", () => { navigator.serviceWorker.register("/sw.js").catch(() => {}); });
   }
 
   // ---------- Laden ----------
 
   async function loadPublicInfo() {
-    try {
-      const data = await api("/public-info");
-      state.clubWordRequired = !!data.clubWordRequired;
-    } catch (e) {
-      state.clubWordRequired = null; // unbekannt -> Feld anzeigen, der Server prueft ohnehin
-    }
+    try { state.clubWordRequired = !!(await api("/public-info")).clubWordRequired; }
+    catch (e) { state.clubWordRequired = null; } // unbekannt -> Feld anzeigen, der Server prueft ohnehin
   }
 
-  // Sprache: Hat dieses Geraet noch keine Wahl gespeichert, gilt die Sprache des Kontos; sonst wird die Wahl am Server gemerkt
-  // (der Server braucht sie, damit Benachrichtigungen in der richtigen Sprache ankommen).
+  // Hat dieses Geraet noch keine Sprachwahl gespeichert, gilt die Sprache des Kontos; sonst wird die Wahl am Server
+  // gemerkt (damit Benachrichtigungen in der richtigen Sprache ankommen).
   function adoptOrSyncLang() {
-    if (!state.me) return false;
-    const serverLang = state.me.lang || "de";
-    if (serverLang === I18N.lang) return false;
+    const serverLang = (state.me && state.me.lang) || "de";
+    if (!state.me || serverLang === I18N.lang) return false;
     if (!I18N.hasStored()) { I18N.setLang(serverLang); location.reload(); return true; }
-    api("/lang", { method: "POST", body: { lang: I18N.lang } }).catch(() => {});
+    post("/lang", { lang: I18N.lang }).catch(() => {});
     return false;
   }
 
-  async function loadMe() {
-    const data = await api("/me");
-    state.me = data.player;
-    adoptOrSyncLang();
-  }
-
-  async function loadTrainings() {
-    const data = await api("/trainings");
-    state.trainings = data.trainings;
-    ensureDefaultWeek();
-  }
-
-  async function loadPlayers() {
-    const data = await api("/players");
-    state.players = data.players;
-  }
-
+  async function loadTrainings() { state.trainings = (await api("/trainings")).trainings; ensureDefaultWeek(); lastRefreshAt = Date.now(); }
+  async function loadPlayers() { state.players = (await api("/players")).players; }
+  async function loadSeasons() { const d = await api("/seasons"); state.seasons = d.seasons; state.currentSeasonId = d.currentSeasonId; }
+  async function loadMatches() { state.matches = (await api("/matches")).matches; }
   async function loadStats() {
-    let query = "";
-    if (state.statsSeasonId === "all") query = "?all=1";
-    else if (state.statsSeasonId !== "current") query = `?seasonId=${state.statsSeasonId}`;
-    const data = await api(`/stats${query}`);
-    state.stats = data;
+    const q = state.statsSeasonId === "all" ? "?all=1" : state.statsSeasonId === "current" ? "" : `?seasonId=${state.statsSeasonId}`;
+    state.stats = await api(`/stats${q}`);
   }
-
-  async function loadSeasons() {
-    try {
-      const data = await api("/seasons");
-      state.seasons = data.seasons;
-      state.currentSeasonId = data.currentSeasonId;
-    } catch (e) {
-      state.seasons = [];
-      state.currentSeasonId = null;
-    }
-  }
-
-  // Rein informatives Zusatz-Feature (manuell gepflegter Spielplan) - wenn das fehlschlaegt,
-  // darf das den Rest der App niemals beeintraechtigen.
-  async function loadMatches() {
-    try {
-      const data = await api("/matches");
-      state.matches = data.matches;
-    } catch (e) {
-      state.matches = [];
-    }
-  }
-
-  // Schlaegt beim Anlegen einer neuen Saison einen plausiblen Namen/Zeitraum vor (Frühjahr
-  // Jan-Jun, Herbst Jul-Dez) - nur ein Vorschlag zum Vorausfuellen, der Trainer kann alles
-  // frei anpassen, das hier ist bewusst keine feste Regel.
-  function suggestSeasonName() {
-    const now = new Date();
-    const month = now.getMonth() + 1;
-    const year = now.getFullYear();
-    return month <= 6 ? tx("Frühjahrssaison {year}", { year }) : tx("Herbstsaison {year}", { year });
-  }
-
-  function suggestSeasonRange() {
-    const now = new Date();
-    const month = now.getMonth() + 1;
-    const year = now.getFullYear();
-    return month <= 6
-      ? { start: `${year}-03-01`, end: `${year}-06-30` }
-      : { start: `${year}-08-01`, end: `${year}-12-15` };
-  }
-
-  function getNextMatch() {
-    const now = Date.now();
-    const upcoming = state.matches
-      .filter((m) => new Date(`${m.date}T${m.time}:00`).getTime() >= now)
-      .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
-    return upcoming.length > 0 ? upcoming[0] : null;
-  }
-
   async function loadSettings() {
+    const d = await api("/settings");
+    state.showMatchBanner = d.showMatchBanner; state.reasonsTrainerOnly = !!d.reasonsTrainerOnly; state.clubWord = d.clubWord || "";
+  }
+  async function loadLog() {
     try {
-      const data = await api("/settings");
-      state.showMatchBanner = data.showMatchBanner;
-      state.reasonsTrainerOnly = !!data.reasonsTrainerOnly;
-      state.clubWord = data.clubWord || "";
+      const d = await api("/log");
+      state.logEntries = d.entries; state.logRetentionDays = d.retentionDays; state.logError = "";
+    } catch (e) { state.logError = e.message; }
+  }
+  const quietly = (p) => p.catch(() => {}); // Zusatzdaten: ein Fehler hier darf den Rest nie stoeren
+
+  async function boot() {
+    state.booting = true; state.bootError = "";
+    render();
+    try {
+      state.me = (await api("/me")).player;
+      if (state.me) { if (adoptOrSyncLang()) return; await loadTrainings(); }
+      else await loadPublicInfo();
+      state.booting = false;
     } catch (e) {
-      state.showMatchBanner = true; // im Zweifel anzeigen
+      // Frueher erschien hier die Anmeldemaske, obwohl nur die Verbindung fehlte
+      state.booting = false; state.bootError = e.message;
     }
+    render();
+    if (state.me && !state.bootError) loadExtras();
+  }
+  function loadExtras() {
+    Promise.all([quietly(loadMatches()), quietly(loadSettings()), quietly(loadPushState())]).then(() => render());
+  }
+  window.addEventListener("online", () => { if (state.bootError) boot(); else refreshTrainingsSilently(); });
+
+  async function afterLogin(player) {
+    state.me = player;
+    state.weekStart = null; state.view = "home"; state.stats = null;
+    if (adoptOrSyncLang()) return;
+    await loadTrainings();
+    render();
+    window.scrollTo(0, 0);
+    loadExtras();
   }
 
-  // ---------- Render ----------
+  // ---------- Navigation ----------
 
-  function renderWhoamiBar() {
-    const bar = document.getElementById("whoami-bar");
-    if (!state.me) { bar.innerHTML = ""; return; }
-    bar.innerHTML = `
-      <div class="whoami">
-        <span>${tx("Angemeldet als")} <b>${escapeHtml(state.me.name)}</b>${state.me.isAdmin ? tx('<span class="badge-admin">Trainer</span>') : ""}</span>
-        <button id="btn-logout">${tx("Abmelden")}</button>
-      </div>`;
-    document.getElementById("btn-logout").onclick = async () => {
-      await pushDetachOnLogout();
-      await api("/logout", { method: "POST" });
-      state.me = null;
-      state.push.subscribed = false;
-      state.notifCfg = null;
-      await loadPublicInfo();
-      render();
+  let navToken = 0;
+  const LOADERS = {
+    home: async () => {},
+    stats: () => Promise.all([loadSeasons(), loadStats()]),
+    admin: () => Promise.all([loadPlayers(), loadMatches(), loadSeasons(), loadNotifConfig(), state.adminSection === "protokoll" ? loadLog() : null]),
+    profile: async () => {},
+  };
+  async function go(view, { push = true } = {}) {
+    if (view === "admin" && !(state.me && state.me.isAdmin)) view = "home";
+    closeAllOverviews();
+    state.reasonOpen = {}; state.adminPanel = null; state.editingMatchId = null;
+    state.view = view; state.viewError = ""; state.viewLoading = view === "stats" || view === "admin";
+    if (push && (history.state || {}).view !== view) history.pushState({ view }, "");
+    const token = ++navToken;
+    render();
+    window.scrollTo(0, 0);
+    if (view === "home") refreshTrainingsSilently();
+    try { await LOADERS[view](); } catch (e) { if (token === navToken) state.viewError = e.message; }
+    if (token !== navToken) return; // inzwischen woanders hingetippt
+    if (state.viewLoading) { state.viewLoading = false; render(); }
+  }
+  // Zurueck-Taste am Handy wechselt den Reiter, statt die App zu schliessen
+  window.addEventListener("popstate", (e) => { if (state.me) go((e.state && e.state.view) || "home", { push: false }); });
+
+  // ---------- Zeichnen ----------
+
+  // Halb ausgefuellte Formulare, Cursor und Scroll-Position ueberleben jedes Neuzeichnen.
+  // Nach erfolgreichem Speichern ruft das Formular reset() auf, dann ist es wieder leer.
+  function snapshot(app) {
+    const keep = [];
+    app.querySelectorAll("form[data-keep] [id]").forEach((el) => {
+      if (el.type === "checkbox") { if (el.checked !== el.defaultChecked) keep.push([el.id, "checked", el.checked]); }
+      else if (el.tagName === "SELECT") { const def = [...el.options].findIndex((o) => o.defaultSelected); if (el.selectedIndex !== Math.max(def, 0)) keep.push([el.id, "value", el.value]); }
+      else if ("defaultValue" in el && el.value !== el.defaultValue) keep.push([el.id, "value", el.value]);
+    });
+    const a = document.activeElement;
+    let focus = null;
+    if (a && a !== document.body && app.contains(a)) {
+      focus = { sel: a.id ? `#${CSS.escape(a.id)}` : a.dataset.fk ? `[data-fk="${a.dataset.fk}"]` : null };
+      try { focus.range = [a.selectionStart, a.selectionEnd]; } catch (e) { /* Feldtyp ohne Cursor */ }
+    }
+    const scroll = [...app.querySelectorAll("[data-scroll]")].map((el) => [el.dataset.scroll, el.scrollLeft, el.scrollTop]);
+    return () => {
+      keep.forEach(([id, prop, v]) => { const el = $(id); if (el) el[prop] = v; });
+      scroll.forEach(([k, l, t]) => { const el = app.querySelector(`[data-scroll="${k}"]`); if (el) { el.scrollLeft = l; el.scrollTop = t; } });
+      const el = focus && focus.sel && app.querySelector(focus.sel);
+      if (el) {
+        el.focus({ preventScroll: true });
+        try { if (focus.range && focus.range[0] != null) el.setSelectionRange(focus.range[0], focus.range[1]); } catch (e) { /* egal */ }
+      }
     };
   }
 
-  async function render() {
-    renderWhoamiBar();
-    const app = document.getElementById("app");
-
-    if (state.loading) {
-      app.innerHTML = `<div class="card"><p class="muted"><span class="spinner"></span> ${tx("Lade Daten …")}</p></div>`;
-      return;
-    }
-
-    if (!state.me) {
-      app.innerHTML = renderAuth();
-      bindAuth();
-      return;
-    }
-
-    app.innerHTML = renderInstallHint() + renderMain();
-    bindInstallHint();
-    bindMain();
+  function render() {
+    const app = $("app");
+    const restore = snapshot(app);
+    renderNav();
+    app.innerHTML = viewHtml();
+    restore();
+    if (state.me && state.view === "admin" && !state.viewLoading) bindNotifAdminCard();
   }
 
-  // ---------- Login / Registrierung ----------
+  function viewHtml() {
+    if (state.booting) return `<section class="panel">${spinner(tx("Lade Daten …"))}</section>`;
+    if (state.bootError) {
+      return `<section class="panel stack"><h2>${esc(state.bootError)}</h2>
+        <p class="soft">${tx("Sobald du wieder Empfang hast, lädt die App von selbst weiter.")}</p>
+        <div><button class="btn" data-act="retry-boot">${tx("Erneut versuchen")}</button></div></section>`;
+    }
+    if (!state.me) return renderAuth();
+    if (state.viewLoading) return `<section class="panel">${spinner(tx("Lade Daten …"))}</section>`;
+    if (state.viewError) {
+      return `<section class="panel stack"><h2>${esc(state.viewError)}</h2><div><button class="btn" data-act="go" data-view="${state.view}">${tx("Erneut versuchen")}</button></div></section>`;
+    }
+    return { home: renderHome, stats: renderStats, admin: renderAdmin, profile: renderProfile }[state.view]();
+  }
+
+  function renderNav() {
+    const nav = $("nav");
+    if (!state.me || state.booting || state.bootError) { nav.innerHTML = ""; return; }
+    const next = getNextTraining();
+    const todo = next && !next.myStatus && !isVotingClosed(next);
+    const items = [["home", "ball", tx("Trainings"), todo], ["stats", "chart", tx("Statistik")]];
+    if (state.me.isAdmin) items.push(["admin", "clipboard", tx("Verwaltung")]);
+    items.push(["profile", "user", tx("Profil"), state.me.mustChangePassword]);
+    nav.innerHTML = items.map(([v, ic, label, dot]) =>
+      `<button type="button" id="nav-${v}" data-view="${v}" class="${dot ? "dot" : ""}" ${state.view === v ? 'aria-current="page"' : ""}>${icon(ic)}<span>${label}</span></button>`).join("");
+  }
+
+  // ---------- Bausteine fuer Formulare ----------
+
+  function field(id, name, label, { type = "text", value = "", attrs = "" } = {}) {
+    const input = `<input id="${id}" name="${name}" type="${type}" value="${esc(value)}" ${attrs}>`;
+    return type === "password"
+      ? `<label class="f" for="${id}"><span>${label}</span><span class="pw" style="margin:0">${input}<button type="button" data-act="toggle-pw" aria-label="${tx("Passwort anzeigen")}">${icon("eye")}</button></span></label>`
+      : `<label class="f" for="${id}"><span>${label}</span>${input}</label>`;
+  }
+  const errBox = `<div class="error" data-err role="alert"></div>`;
+  const val = (form, name) => (form.elements[name] ? String(form.elements[name].value).trim() : "");
+
+  // ---------- Anmelden / Registrieren ----------
 
   function renderAuth() {
+    const login = state.authMode === "login";
     return `
-      <div class="card">
-        <h2>${tx("Anmelden")}</h2>
-        <label>${tx("E-Mail")}</label>
-        <input type="email" id="login-email" autocomplete="username">
-        <label>${tx("Passwort")}</label>
-        <input type="password" id="login-password" autocomplete="current-password">
-        <div id="login-error" class="error"></div>
-        <div style="margin-top:12px;"><button id="btn-login">${tx("Anmelden")}</button></div>
-      </div>
-      <div class="card">
-        <h2>${tx("Neu registrieren")}</h2>
-        <label>${tx("Name")}</label>
-        <input type="text" id="reg-name" placeholder="${tx("Vor- und Nachname")}">
-        <label>${tx("E-Mail")}</label>
-        <input type="email" id="reg-email" autocomplete="username">
-        <label>${tx("Passwort (mind. 6 Zeichen)")}</label>
-        <input type="password" id="reg-password" autocomplete="new-password">
-        ${state.clubWordRequired !== false ? `
-        <label>${tx("Vereinswort")}</label>
-        <input type="text" id="reg-clubword" autocomplete="off" autocapitalize="off" placeholder="${tx("Habt ihr vom Trainer bekommen")}">` : ""}
-        <div id="reg-error" class="error"></div>
-        <div style="margin-top:12px;"><button id="btn-register">${tx("Registrieren")}</button></div>
-      </div>
-      <p class="muted" style="text-align:center;">${tx("Passwort vergessen? Ein Trainer kann euren Account löschen, damit ihr euch neu registrieren könnt.")}</p>`;
-  }
-
-  function bindAuth() {
-    document.getElementById("btn-login").onclick = async () => {
-      const email = document.getElementById("login-email").value.trim();
-      const password = document.getElementById("login-password").value;
-      const err = document.getElementById("login-error");
-      err.textContent = "";
-      try {
-        const data = await api("/login", { method: "POST", body: { email, password } });
-        state.me = data.player;
-        if (adoptOrSyncLang()) return;
-        await bootAfterLogin();
-      } catch (e) {
-        err.textContent = e.message;
-      }
-    };
-
-    document.getElementById("btn-register").onclick = async () => {
-      const name = document.getElementById("reg-name").value.trim();
-      const email = document.getElementById("reg-email").value.trim();
-      const password = document.getElementById("reg-password").value;
-      const clubWordEl = document.getElementById("reg-clubword");
-      const clubWord = clubWordEl ? clubWordEl.value.trim() : "";
-      const err = document.getElementById("reg-error");
-      err.textContent = "";
-      try {
-        const data = await api("/register", { method: "POST", body: { name, email, password, clubWord } });
-        state.me = data.player;
-        if (adoptOrSyncLang()) return;
-        await bootAfterLogin();
-      } catch (e) {
-        err.textContent = e.message;
-      }
-    };
-  }
-
-  async function bootAfterLogin() {
-    state.loading = true;
-    render();
-    await loadTrainings();
-    Promise.all([loadMatches(), loadSettings(), loadPushState()]).then(render); // im Hintergrund, blockiert den Rest nicht
-    state.loading = false;
-    render();
-  }
-
-  // ---------- Hauptansicht ----------
-  // Wichtig: Der "Verwaltung"-Tab wird nur angezeigt, wenn state.me.isAdmin true ist -
-  // fuer alle anderen Spieler existiert dieser Button/Bereich im Frontend gar nicht,
-  // und die zugehoerigen API-Endpunkte lehnen Nicht-Trainer serverseitig ohnehin ab.
-
-  function renderMain() {
-    const nav = `
-      <div class="tabs">
-        <button class="${state.view === "home" ? "" : "secondary"}" id="nav-home">${tx("Trainings")}</button>
-        <button class="${state.view === "stats" ? "" : "secondary"}" id="nav-stats">${tx("Statistik")}</button>
-        ${state.me.isAdmin ? `<button class="${state.view === "admin" ? "" : "secondary"}" id="nav-admin">${tx("Verwaltung")}</button>` : ""}
-      </div>`;
-    let content = "";
-    if (state.view === "stats") content = renderStats();
-    else if (state.view === "admin" && state.me.isAdmin) content = renderAdmin();
-    else content = renderTrainings();
-    return nav + content;
-  }
-
-  function bindMain() {
-    document.getElementById("nav-home").onclick = () => { closeAllOverviews(); state.view = "home"; render(); refreshTrainingsSilently(); };
-    document.getElementById("nav-stats").onclick = async () => {
-      closeAllOverviews();
-      state.view = "stats"; state.loading = true; render();
-      if (state.seasons.length === 0) await loadSeasons();
-      await loadStats(); state.loading = false; render();
-    };
-    const navAdmin = document.getElementById("nav-admin");
-    if (navAdmin) navAdmin.onclick = async () => {
-      closeAllOverviews();
-      state.view = "admin"; state.loading = true; render();
-      await loadPlayers();
-      if (state.matches.length === 0) await loadMatches();
-      if (state.seasons.length === 0) await loadSeasons();
-      if (state.adminSection === "protokoll") await loadLog();
-      await loadNotifConfig();
-      state.loading = false; render();
-    };
-
-    if (state.view === "admin") bindAdmin();
-    else if (state.view === "home") { bindTrainings(); bindPushCard(); }
-    else if (state.view === "stats") bindStats();
-  }
-
-  // ---------- Wochen-Navigation (gemeinsam fuer Trainings- und Verwaltungs-Ansicht) ----------
-
-  function renderWeekNav() {
-    return `
-      <div class="week-nav">
-        <button class="small secondary" id="week-prev">◀</button>
-        <span class="week-label">${weekRangeLabel(state.weekStart)}</span>
-        <button class="small secondary" id="week-next">▶</button>
-        <button class="small secondary" id="week-today">${tx("Aktuelle Woche")}</button>
+      <div class="auth">
+        <div class="auth-lead">${tx("Kommst du ins Training?")}</div>
+        <div class="seg" role="group">
+          <button type="button" data-act="auth-mode" data-mode="login" aria-pressed="${login}">${tx("Anmelden")}</button>
+          <button type="button" data-act="auth-mode" data-mode="register" aria-pressed="${!login}">${tx("Neu registrieren")}</button>
+        </div>
+        ${login ? `
+        <form class="panel stack" data-form="login" data-keep novalidate>
+          ${field("login-email", "email", tx("E-Mail"), { type: "email", attrs: 'autocomplete="username" autocapitalize="off" spellcheck="false"' })}
+          ${field("login-password", "password", tx("Passwort"), { type: "password", attrs: 'autocomplete="current-password"' })}
+          ${errBox}
+          <button class="btn" id="btn-login">${tx("Anmelden")}</button>
+          <p class="soft small">${tx("Passwort vergessen? Dein Trainer kann dir in der App ein neues geben.")}</p>
+        </form>` : `
+        <form class="panel stack" data-form="register" data-keep novalidate>
+          ${field("reg-name", "name", tx("Vor- und Nachname"), { attrs: 'autocomplete="name" maxlength="60"' })}
+          ${field("reg-email", "email", tx("E-Mail"), { type: "email", attrs: 'autocomplete="username" autocapitalize="off" spellcheck="false"' })}
+          ${field("reg-password", "password", tx("Passwort (mind. 6 Zeichen)"), { type: "password", attrs: 'autocomplete="new-password"' })}
+          ${state.clubWordRequired !== false ? field("reg-clubword", "clubWord", tx("Vereinswort"), { attrs: `autocomplete="off" autocapitalize="off" placeholder="${tx("Hast du vom Trainer bekommen")}"` }) : ""}
+          ${errBox}
+          <button class="btn" id="btn-register">${tx("Registrieren")}</button>
+        </form>`}
       </div>`;
   }
 
-  function bindWeekNav(afterChange) {
-    document.getElementById("week-prev").onclick = () => {
-      closeAllOverviews();
-      state.weekStart = addDays(state.weekStart, -7);
-      afterChange();
-    };
-    document.getElementById("week-next").onclick = () => {
-      closeAllOverviews();
-      state.weekStart = addDays(state.weekStart, 7);
-      afterChange();
-    };
-    document.getElementById("week-today").onclick = () => {
-      closeAllOverviews();
-      state.weekStart = startOfWeek(new Date());
-      afterChange();
-    };
-  }
+  // ---------- Startseite: Trainings ----------
 
-  // ---------- Trainings & RSVP ----------
-
-  function renderNextTrainingBanner() {
+  function renderHome() {
     const next = getNextTraining();
-    if (!next) return "";
-    const dt = trainingDateTime(next);
+    const inWeek = trainingsInWeek().filter((t) => !next || t.id !== next.id);
+    const isThisWeek = toISODate(state.weekStart) === toISODate(thisWeek());
+    const nextInWeek = next && toISODate(startOfWeek(localDay(next.date))) === toISODate(state.weekStart);
+    const emptyText = state.trainings.length === 0
+      ? (state.me.isAdmin ? tx("Noch keine Trainings eingetragen. Lege sie unter „Verwaltung“ an.") : tx("Noch keine Trainings eingetragen."))
+      : nextInWeek ? tx("Sonst kein Training in dieser Woche.") : tx("Kein Training in dieser Woche.");
     return `
-      <div class="next-training-banner">
-        <div>
-          <div style="font-weight:700;">${tx("⭐ Nächstes Training:")} ${fmtDate(next.date)} · ${uhr(next.time)}</div>
-          <div class="muted">${escapeHtml(next.ort || "")} — <span data-countdown-target="${dt.toISOString()}">${formatCountdown(dt)}</span></div>
-        </div>
-        <button class="small secondary" id="btn-jump-next">${tx("Zur Woche springen")}</button>
-      </div>`;
+      ${renderNotices()}
+      ${next ? renderHero(next) : ""}
+      ${renderMatchCard()}
+      ${renderWeekNav(isThisWeek)}
+      ${inWeek.length ? inWeek.map(renderTrainingCard).join("") : `<p class="empty">${emptyText}</p>`}`;
   }
 
-  function renderNextMatchBanner() {
-    if (!state.showMatchBanner) return "";
-    const m = getNextMatch();
-    if (!m) return ""; // kein Spiel eingetragen - Banner bleibt einfach weg
-    const dt = new Date(`${m.date}T${m.time}:00`);
-    const heimAuswaerts = m.isHome ? tx("Heimspiel") : tx("Auswärtsspiel");
-    const ownLogo = "/icons/club-logo.png";
-    const oppLogo = m.opponentLogoUrl || "";
-    const homeLogo = m.isHome ? ownLogo : oppLogo;
-    const awayLogo = m.isHome ? oppLogo : ownLogo;
-    const homeLabel = m.isHome ? CLUB_NAME : m.opponent;
-    const awayLabel = m.isHome ? m.opponent : CLUB_NAME;
-    return `
-      <div class="next-match-banner">
-        <div class="match-teams">
-          <div class="match-team">
-            ${homeLogo ? `<img src="${escapeHtml(homeLogo)}" alt="" class="match-logo">` : ""}
-            <span>${escapeHtml(homeLabel)}</span>
-          </div>
-          <span class="muted">–</span>
-          <div class="match-team">
-            ${awayLogo ? `<img src="${escapeHtml(awayLogo)}" alt="" class="match-logo">` : ""}
-            <span>${escapeHtml(awayLabel)}</span>
-          </div>
-        </div>
-        <div>
-          <div class="muted">${m.round ? `${escapeHtml(m.round)} · ` : ""}${heimAuswaerts} · ${fmtDate(m.date)} · ${uhr(m.time)}${m.ort ? ` · ${escapeHtml(m.ort)}` : ""}</div>
-          ${m.referee ? `<div class="muted">${tx("Schiedsrichter:")} ${escapeHtml(m.referee)}</div>` : ""}
-          ${m.note ? `<div class="muted">${escapeHtml(m.note)}</div>` : ""}
-          <span data-countdown-target="${dt.toISOString()}" class="muted">${formatCountdown(dt)}</span>
-        </div>
-      </div>`;
+  function renderNotices() {
+    const p = state.push;
+    if (state.me.mustChangePassword) {
+      return `<div class="note-bar"><div>${tx("Du verwendest ein vorläufiges Passwort. Lege bitte ein eigenes fest.")}</div><div class="btns"><button class="btn sm" data-act="go" data-view="profile">${tx("Ändern")}</button></div></div>`;
+    }
+    if (state.installPrompt && store.get("hint-install") !== "0") {
+      return `<div class="note-bar"><div>${tx("Lege die App auf deinen Startbildschirm, dann ist sie immer griffbereit.")}</div>
+        <div class="btns"><button class="btn sm" data-act="install">${tx("Installieren")}</button><button class="btn sm ghost icon" data-act="hide-hint" data-hint="install" aria-label="${tx("Hinweis ausblenden")}">${icon("x")}</button></div></div>`;
+    }
+    const canPush = p.available && !p.subscribed && (p.supported ? p.permission === "default" : p.isIOS && !p.standalone);
+    if (canPush && store.get("hint-push") !== "0") {
+      return `<div class="note-bar"><div>${tx("Lass dich erinnern, wenn du noch nicht abgestimmt hast oder ein Training ausfällt.")}</div>
+        <div class="btns"><button class="btn sm" data-act="${p.supported ? "push-enable" : "go"}" data-view="profile">${p.supported ? tx("Einschalten") : tx("So geht’s")}</button><button class="btn sm ghost icon" data-act="hide-hint" data-hint="push" aria-label="${tx("Hinweis ausblenden")}">${icon("x")}</button></div></div>`;
+    }
+    return "";
   }
 
-  function renderTrainings() {
-    const next = getNextTraining();
-    const visible = trainingsInCurrentWeek();
+  const guestText = (t) => t.guests.length ? `${t.guests.length === 1 ? tx("1 Gast") : tx("{n} Gäste", { n: t.guests.length })}: ${esc(t.guests.map((g) => g.name).join(", "))}` : "";
 
-    const list = state.trainings.length === 0
-      ? `<div class="card"><p class="empty">${tx("Es sind noch keine Trainings eingetragen.")}</p></div>`
-      : visible.length === 0
-        ? `<div class="card"><p class="empty">${tx("Keine Trainings in dieser Woche.")}</p></div>`
-        : visible.map((t) => renderTrainingCard(t, next)).join("");
-
-    return renderNextTrainingBanner() + renderNextMatchBanner() + renderWeekNav() + list + renderPushCard();
-  }
-
-  function renderTrainingCard(t, next) {
-    const status = t.myStatus || "offen";
-    const overview = state.openOverview[t.id];
-    const guestCount = (t.guests || []).length;
+  function renderHero(t) {
     const closed = isVotingClosed(t);
-    const isNext = next && next.id === t.id;
-    const dt = trainingDateTime(t);
-    const boxOpen = !!state.reasonBoxOpen[t.id];
-    const pendingStatus = state.reasonPendingStatus[t.id];
-    const effectiveStatus = pendingStatus === "vielleicht" || pendingStatus === "absage" ? pendingStatus : "zusage";
-    // Waehrend der Grund noch eingegeben wird, ist der neu gewaehlte Button schon hervorgehoben
-    // (der Status oben rechts zeigt weiterhin den bisher GESPEICHERTEN Stand).
-    const shownStatus = boxOpen && effectiveStatus !== "zusage" ? effectiveStatus : status;
-
     return `
-      <div class="card training ${isNext ? "next-training" : ""}" data-id="${t.id}">
-        <div class="head">
-          <div>
-            ${isNext ? `<div class="pill zusage" style="margin-bottom:6px;">${tx("⭐ Nächstes Training")}</div>` : ""}
-            <div class="when">${fmtDate(t.date)} · ${uhr(t.time)}</div>
-            <div class="where">${escapeHtml(t.ort || "")}</div>
-            ${t.note ? `<div class="muted" style="margin-top:4px;">${escapeHtml(t.note)}</div>` : ""}
-            ${!closed ? `<div class="muted" style="margin-top:4px;">⏱ <span data-countdown-target="${dt.toISOString()}">${formatCountdown(dt)}</span></div>` : ""}
-          </div>
-          <span class="pill ${statusClass(status)}">${statusLabel(status)}</span>
-        </div>
-        <div class="quick-tally" data-quick-tally-id="${t.id}">
-          <span class="tally-item tally-yes">👍 <span class="tally-count">${t.zusageCount || 0}</span></span>
-          <span class="tally-item tally-maybe">❓ <span class="tally-count">${t.vielleichtCount || 0}</span></span>
-          <span class="tally-item tally-no">👎 <span class="tally-count">${t.absageCount || 0}</span></span>
-        </div>
-        ${guestCount > 0 ? `<div class="muted" style="margin-top:8px;">➕ ${guestCount === 1 ? tx("1 Gast") : tx("{n} Gäste", { n: guestCount })}: ${escapeHtml((t.guests || []).map((g) => g.name).join(", "))}</div>` : ""}
+      <section class="hero training" data-id="${t.id}">
+        <div class="hero-kicker"><span>${tx("Nächstes Training")}</span>${countdown(startOf(t))}</div>
+        <div class="hero-when">${esc(relDay(t.date))} <span>${esc(t.time)}</span></div>
+        <div class="hero-place">${esc(fmtLong(t.date))}<br>${esc(t.ort)}</div>
+        ${t.note ? `<div class="hero-note">${esc(t.note)}</div>` : ""}
+        ${guestText(t) ? `<div class="hero-note">${guestText(t)}</div>` : ""}
+        ${!closed && !t.myStatus && !state.reasonOpen[t.id] ? `<div class="hero-ask">${tx("Du hast noch nicht abgestimmt")}</div>` : ""}
+        ${closed ? `<p class="hero-note" style="margin-top:14px">${tx("Abstimmung geschlossen.")} ${t.myStatus ? tx("Deine Antwort: {status}", { status: statusLabel(t.myStatus) }) : tx("Du hast nicht abgestimmt. Melde dich direkt beim Trainer.")}</p>` : renderVote(t)}
+        ${renderTally(t)}
+      </section>`;
+  }
 
-        ${closed ? `
-          <p class="muted" style="margin-top:12px;font-style:italic;">${tx("🔒 Abstimmung geschlossen (weniger als 1 Stunde bis Trainingsbeginn oder bereits vorbei).")}</p>
-        ` : `
-          <div class="rsvp-buttons">
-            <button data-status="zusage" class="${shownStatus === "zusage" ? "active-zusage" : "inactive"}">${tx("Zusage")}</button>
-            <button data-status="vielleicht" class="${shownStatus === "vielleicht" ? "active-vielleicht" : "inactive"}">${tx("Vielleicht")}</button>
-            <button data-status="absage" class="${shownStatus === "absage" ? "active-absage" : "inactive"}">${tx("Absage")}</button>
-          </div>
-          ${status === "zusage" && !boxOpen ? `
-          <div style="margin-top:8px;">
-            <button class="small secondary btn-toggle-note">${t.myReason ? tx("Notiz bearbeiten") : tx("+ Notiz hinzufügen (optional)")}</button>
-          </div>` : ""}
-          <div class="reason-box" style="display:${boxOpen ? "block" : "none"};margin-top:10px;">
-            <label>${effectiveStatus === "zusage" ? tx("Notiz (optional)") : tx("Grund (Pflichtfeld)")}</label>
-            <textarea class="reason-input" placeholder="${tx("z. B. beruflich verhindert, verletzt, im Urlaub … (oder bei Zusage z. B. „komme 10 Minuten später“)")}">${effectiveStatus === "zusage" ? escapeHtml(t.myReason || "") : ""}</textarea>
-            <div class="error reason-error" style="display:none;">${tx("Bitte einen Grund angeben.")}</div>
-            <div style="margin-top:8px;">
-              <button class="small save-reason">${tx("Speichern")}</button>
-              <button class="small secondary btn-cancel-note">${tx("Abbrechen")}</button>
-            </div>
-          </div>
-        `}
+  function dayBlock(key) {
+    return `<div class="day"><i>${esc(fmtDay(key, { weekday: "short" }).replace(".", ""))}</i><b>${esc(fmtDay(key, { day: "numeric" }).replace(".", ""))}</b></div>`;
+  }
 
-        <div style="margin-top:12px;">
-          <button class="small secondary btn-overview">${overview ? tx("Übersicht ausblenden") : tx("Übersicht anzeigen")}</button>
+  function renderTrainingCard(t) {
+    const past = startOf(t).getTime() < Date.now();
+    const closed = isVotingClosed(t);
+    const chip = t.cancelled ? `<span class="chip absage plain">${tx("Abgesagt")}</span>`
+      : t.myStatus ? statusChip(t.myStatus)
+      : closed ? `<span class="chip plain">${tx("Keine Antwort")}</span>` : `<span class="chip todo plain">${tx("Offen")}</span>`;
+    return `
+      <article class="tcard training ${past ? "past" : ""} ${t.cancelled ? "cancelled" : ""}" data-id="${t.id}">
+        <div class="tline">
+          ${dayBlock(t.date)}
+          <div class="tinfo"><b>${uhr(t.time)}</b><div>${esc(t.ort)}</div>
+            ${t.cancelled && t.cancelReason ? `<div>${tx("Grund:")} ${esc(t.cancelReason)}</div>` : ""}
+            ${t.note ? `<div>${esc(t.note)}</div>` : ""}
+            ${guestText(t) ? `<div>${guestText(t)}</div>` : ""}
+          </div>
+          ${chip}
         </div>
-        ${overview ? renderOverview(overview) : ""}
-      </div>`;
+        ${closed || t.cancelled ? "" : renderVote(t)}
+        ${t.cancelled ? "" : renderTally(t)}
+      </article>`;
+  }
+
+  // Drei Antwort-Knoepfe. Waehrend ein Grund eingegeben wird, ist die neue Wahl schon hervorgehoben.
+  function renderVote(t) {
+    const open = state.reasonOpen[t.id];
+    const shown = open === "vielleicht" || open === "absage" ? open : t.myStatus;
+    return `
+      <div class="vote" role="group" aria-label="${tx("Deine Antwort")}">
+        ${["zusage", "vielleicht", "absage"].map((s) => `<button type="button" data-act="vote" data-status="${s}" data-fk="v${t.id}${s}" aria-pressed="${shown === s}">${icon(STATUS_ICON[s])}<span>${statusLabel(s)}</span></button>`).join("")}
+      </div>
+      ${open ? renderReasonForm(t, open) : t.myStatus ? `
+      <button type="button" class="link small" data-act="note">${t.myReason ? `${t.myStatus === "zusage" ? tx("Notiz:") : tx("Grund:")} ${esc(t.myReason)}` : tx("Notiz hinzufügen")}</button>` : ""}`;
+  }
+
+  function renderReasonForm(t, open) {
+    const isNote = open === "note" && t.myStatus === "zusage";
+    const quick = isNote ? [tx("Komme 10 Minuten später"), tx("Muss früher weg")] : [tx("Arbeit"), tx("Krank"), tx("Verletzt"), tx("Urlaub")];
+    return `
+      <form class="reason" data-form="reason" data-keep novalidate>
+        ${field(`reason-${t.id}-${isNote ? "n" : "g"}`, "reason", isNote ? tx("Notiz (optional)") : tx("Grund"), { value: open === "note" ? t.myReason || "" : "", attrs: 'maxlength="300" autocomplete="off"' })}
+        <div class="quick">${quick.map((q) => `<button type="button" data-act="quick-reason">${q}</button>`).join("")}</div>
+        <p class="soft small">${state.reasonsTrainerOnly && !isNote ? tx("Nur Trainer sehen deinen Grund.") : isNote ? tx("Alle im Team sehen deine Notiz.") : tx("Alle im Team sehen deinen Grund.")}</p>
+        ${errBox}
+        <div class="btns"><button class="btn sm">${tx("Speichern")}</button><button type="button" class="btn sm ghost" data-act="cancel-reason">${tx("Abbrechen")}</button></div>
+      </form>`;
+  }
+
+  function tallyInner(t) {
+    return `<b class="t-yes" title="${tx("Zusage")}">${icon("check")}${t.zusageCount}</b><b class="t-maybe" title="${tx("Vielleicht")}">${icon("question")}${t.vielleichtCount}</b><b class="t-no" title="${tx("Absage")}">${icon("x")}${t.absageCount}</b>`;
+  }
+  function renderTally(t) {
+    const data = state.openOverview[t.id];
+    return `
+      <button type="button" class="tally" data-act="overview" data-fk="o${t.id}" aria-expanded="${!!data}">${tallyInner(t)}<span class="more">${startOf(t).getTime() < Date.now() ? tx("Wer war dabei?") : tx("Wer kommt?")}${icon("down")}</span></button>
+      ${data ? renderOverview(data) : ""}`;
   }
 
   function renderOverview(data) {
-    const listStyle = (count) =>
-      count > 10
-        ? "margin:6px 0 0;padding-left:18px;font-size:13.5px;max-height:200px;overflow-y:auto;"
-        : "margin:6px 0 0;padding-left:18px;font-size:13.5px;";
-    const section = (key, label, cls, showReason) => {
-      const items = data.groups[key];
-      return `
-        <div style="margin-top:10px;">
-          <div><span class="pill ${cls}">${label}</span> <b>${items.length}</b></div>
-          ${items.length === 0 ? "" : `<ul style="${listStyle(items.length)}">
-            ${items.map((p) => `<li>${escapeHtml(p.name)}${showReason && p.reason ? ` — <span class="muted">${escapeHtml(p.reason)}</span>` : ""}</li>`).join("")}
-          </ul>`}
-        </div>`;
-    };
-    const guestSection = data.guests && data.guests.length > 0 ? `
-        <div style="margin-top:10px;">
-          <div><span class="pill zusage">${tx("Gäste")}</span> <b>${data.guests.length}</b></div>
-          <ul style="${listStyle(data.guests.length)}">
-            ${data.guests.map((g) => `<li>${escapeHtml(g.name)}</li>`).join("")}
-          </ul>
-        </div>` : "";
+    const group = (key, title, list) => list.length === 0 ? "" : `
+      <div class="o-${key}"><h3>${STATUS_ICON[key] ? icon(STATUS_ICON[key]) : ""}${title} (${list.length})</h3>
+        <ul>${list.map((p) => `<li class="${p.reason ? "wide" : ""}">${esc(p.name)}${p.reason ? `<span class="soft">: ${esc(p.reason)}</span>` : ""}</li>`).join("")}</ul></div>`;
+    const g = data.groups;
+    return `<div class="overview">
+      ${group("zusage", tx("Zusage"), g.zusage)}
+      ${group("gast", tx("Gäste"), data.guests || [])}
+      ${group("vielleicht", tx("Vielleicht"), g.vielleicht)}
+      ${group("absage", tx("Absage"), g.absage)}
+      ${group("offen", tx("Noch keine Antwort"), g.offen)}
+    </div>`;
+  }
+
+  function renderWeekNav(isThisWeek) {
     return `
-      <div class="card" style="background:var(--bg);margin-top:10px;box-shadow:none;">
-        ${section("zusage", tx("Zusage"), "zusage", true)}
-        ${section("vielleicht", tx("Vielleicht"), "vielleicht", true)}
-        ${section("absage", tx("Absage"), "absage", true)}
-        ${section("offen", tx("Offen"), "offen", false)}
-        ${guestSection}
+      <div class="week">
+        <div class="label">${weekLabel(state.weekStart)}</div>
+        ${isThisWeek ? "" : `<button type="button" class="btn sm ghost" data-act="week" data-step="0">${tx("Heute")}</button>`}
+        <button type="button" class="btn ghost icon" data-act="week" data-step="-1" data-fk="wprev" aria-label="${tx("Vorige Woche")}">${icon("left")}</button>
+        <button type="button" class="btn ghost icon" data-act="week" data-step="1" data-fk="wnext" aria-label="${tx("Nächste Woche")}">${icon("right")}</button>
       </div>`;
   }
 
-  function bindTrainings() {
-    bindWeekNav(render);
+  // ---------- Spiele ----------
 
-    const jumpBtn = document.getElementById("btn-jump-next");
-    if (jumpBtn) {
-      jumpBtn.onclick = () => {
-        const next = getNextTraining();
-        if (next) {
-          state.weekStart = startOfWeek(trainingDateTime(next));
-          render();
-        }
-      };
-    }
-
-    document.querySelectorAll(".training").forEach((card) => {
-      const id = card.getAttribute("data-id");
-      const t = state.trainings.find((x) => String(x.id) === id);
-      const reasonBox = card.querySelector(".reason-box");
-
-      if (reasonBox) {
-        const reasonInput = card.querySelector(".reason-input");
-        const reasonError = card.querySelector(".reason-error");
-
-        card.querySelectorAll(".rsvp-buttons button").forEach((btn) => {
-          btn.onclick = async () => {
-            const clickedStatus = btn.getAttribute("data-status");
-            if (clickedStatus === "zusage") {
-              if (t.myStatus === "zusage") {
-                // Schon zugesagt: war gerade eine Absage/ein Vielleicht in Arbeit, wird das verworfen
-                // und die Ansicht springt auf die gespeicherte Zusage zurueck.
-                if (state.reasonPendingStatus[id]) {
-                  delete state.reasonBoxOpen[id];
-                  delete state.reasonPendingStatus[id];
-                  render();
-                }
-                return;
-              }
-              delete state.reasonBoxOpen[id];
-              delete state.reasonPendingStatus[id];
-              await submitRsvp(id, "zusage", "");
-              return;
-            }
-            // Vielleicht/Absage: Box IMMER leer oeffnen (frisch eingeben), auch wenn
-            // vorher schon einmal ein Grund gespeichert war.
-            state.reasonBoxOpen[id] = true;
-            state.reasonPendingStatus[id] = clickedStatus;
-            render();
-          };
-        });
-
-        const toggleNoteBtn = card.querySelector(".btn-toggle-note");
-        if (toggleNoteBtn) {
-          toggleNoteBtn.onclick = () => {
-            state.reasonBoxOpen[id] = true;
-            delete state.reasonPendingStatus[id]; // Zusage-Notiz, kein Pflichtfeld
-            render();
-          };
-        }
-
-        const cancelBtn = card.querySelector(".btn-cancel-note");
-        if (cancelBtn) {
-          cancelBtn.onclick = () => {
-            delete state.reasonBoxOpen[id];
-            delete state.reasonPendingStatus[id];
-            render();
-          };
-        }
-
-        card.querySelector(".save-reason").onclick = async () => {
-          const pending = state.reasonPendingStatus[id];
-          const targetStatus = pending === "vielleicht" || pending === "absage" ? pending : "zusage";
-          const text = reasonInput.value.trim();
-          if (targetStatus !== "zusage" && !text) {
-            reasonError.style.display = "block";
-            return;
-          }
-          reasonError.style.display = "none";
-          delete state.reasonBoxOpen[id];
-          delete state.reasonPendingStatus[id];
-          await submitRsvp(id, targetStatus, text);
-        };
-      }
-
-      // Uebersicht-Button ist immer vorhanden, auch wenn die Abstimmung fuer dieses Training geschlossen ist
-      card.querySelector(".btn-overview").onclick = async () => {
-        if (state.openOverview[id]) {
-          delete state.openOverview[id];
-          render();
-          return;
-        }
-        try {
-          const data = await api(`/trainings/${id}/overview`);
-          state.openOverview[id] = data;
-          render();
-        } catch (e) {
-          alert(e.message);
-        }
-      };
-    });
+  const logoImg = (url) => url ? `<img src="${esc(url)}" alt="" loading="lazy">` : "";
+  function fixtureSides(m) {
+    const own = `${logoImg("/icons/club-logo.png")}<span>${esc(CLUB_NAME)}</span>`;
+    const opp = `${logoImg(m.opponentLogoUrl)}<span>${esc(m.opponent)}</span>`;
+    return m.isHome ? [own, opp] : [opp, own];
   }
 
-  function tallyKey(status) {
-    return status === "zusage" ? "zusageCount" : status === "vielleicht" ? "vielleichtCount" : status === "absage" ? "absageCount" : null;
+  function renderMatchCard() {
+    if (!state.showMatchBanner) return "";
+    const [m, ...rest] = upcomingMatches();
+    if (!m) return "";
+    const [home, away] = fixtureSides(m);
+    return `
+      <section class="match">
+        <div class="match-top"><span>${m.round ? esc(m.round) : tx("Nächstes Spiel")}, ${m.isHome ? tx("Heimspiel") : tx("Auswärtsspiel")}</span>${countdown(startOf(m))}</div>
+        <div class="fixture"><div>${home}</div><time>${esc(m.time)}</time><div>${away}</div></div>
+        <div class="soft small">${esc(fmtLong(m.date))}${m.ort ? `, ${esc(m.ort)}` : ""}${m.referee ? `<br>${tx("Schiedsrichter:")} ${esc(m.referee)}` : ""}${m.note ? `<br>${esc(m.note)}` : ""}</div>
+        ${rest.length ? `<button type="button" class="link small" data-act="fixtures" aria-expanded="${state.fixturesOpen}">${state.fixturesOpen ? tx("Weitere Spiele ausblenden") : rest.length === 1 ? tx("1 weiteres Spiel anzeigen") : tx("{n} weitere Spiele anzeigen", { n: rest.length })}</button>
+          ${state.fixturesOpen ? `<div>${rest.map((x) => matchRow(x)).join("")}</div>` : ""}` : ""}
+      </section>`;
   }
 
-  // Nach einer Admin-Rueckmeldung (Verwaltung -> "Rueckmeldung fuer Spieler eintragen") den
-  // lokalen Stand konsistent halten:
-  // 1. Zaehler direkt aus der Server-Antwort uebernehmen (kein zweiter Request noetig).
-  // 2. Falls der Trainer dabei SEINE EIGENE Rueckmeldung gesetzt hat, muss auch die eigene
-  //    Status-Pille/Hervorhebung im Trainings-Tab mitziehen - sonst bleibt sie auf dem alten
-  //    Stand haengen, obwohl der neue Status schon gespeichert ist.
-  // 3. Eine gerade offene "Uebersicht" fuer dieses Training invalidieren, damit sie beim
-  //    naechsten Ansehen frisch nachgeladen wird statt veraltete Namen/Gruende zu zeigen.
-  function applyAdminRsvpResult(trainingId, playerId, status, reason, result) {
-    const trainingInState = state.trainings.find((x) => String(x.id) === String(trainingId));
-    if (trainingInState) {
-      trainingInState.zusageCount = result.zusageCount;
-      trainingInState.vielleichtCount = result.vielleichtCount;
-      trainingInState.absageCount = result.absageCount;
-      if (state.me && String(playerId) === String(state.me.id)) {
-        trainingInState.myStatus = status;
-        trainingInState.myReason = reason || null;
-      }
-    }
-    delete state.openOverview[trainingId];
+  function matchRow(m, actions = "") {
+    return `<div class="mrow">${dayBlock(m.date)}
+      <div class="tinfo"><b>${esc(m.opponent)}</b><div>${esc(fmtDay(m.date, { month: "long" }))}, ${uhr(esc(m.time))}, ${m.isHome ? tx("Heim") : tx("Auswärts")}${m.round ? `, ${esc(m.round)}` : ""}</div></div>${actions}</div>`;
   }
 
-  async function submitRsvp(trainingId, status, reason) {
-    const t = state.trainings.find((x) => String(x.id) === String(trainingId));
+  // ---------- Abstimmen ----------
+
+  const COUNT_KEY = { zusage: "zusageCount", vielleicht: "vielleichtCount", absage: "absageCount" };
+  const trainingById = (id) => state.trainings.find((t) => String(t.id) === String(id));
+
+  async function submitRsvp(id, status, reason) {
+    const t = trainingById(id);
     if (!t) return;
-    const previous = {
-      myStatus: t.myStatus,
-      myReason: t.myReason,
-      zusageCount: t.zusageCount,
-      vielleichtCount: t.vielleichtCount,
-      absageCount: t.absageCount,
-    };
-
-    // Optimistisch sofort anzeigen, statt auf die Serverantwort zu warten - fuehlt sich
-    // dadurch unmittelbar an, unabhaengig von der Netzwerk-Latenz. Die Schnellansicht
-    // (Daumen-Zaehler) wird dabei gleich mit angepasst: alten Status abziehen, neuen dazuzaehlen.
-    const oldKey = tallyKey(t.myStatus);
-    const newKey = tallyKey(status);
-    if (oldKey && t[oldKey] > 0) t[oldKey] -= 1;
-    if (newKey) t[newKey] = (t[newKey] || 0) + 1;
-
+    const previous = { myStatus: t.myStatus, myReason: t.myReason, zusageCount: t.zusageCount, vielleichtCount: t.vielleichtCount, absageCount: t.absageCount };
+    // Sofort anzeigen, statt auf den Server zu warten: alten Status abziehen, neuen dazuzaehlen
+    if (t.myStatus && t[COUNT_KEY[t.myStatus]] > 0) t[COUNT_KEY[t.myStatus]] -= 1;
+    t[COUNT_KEY[status]] += 1;
     t.myStatus = status;
     t.myReason = reason || null;
-    closeAllOverviews(); // Uebersicht wuerde sonst den alten Stand zeigen
+    delete state.reasonOpen[id];
+    closeAllOverviews(); // wuerde sonst den alten Stand zeigen
     render();
-
-    rsvpInFlight++;
-    rsvpVersion++;
+    rsvpInFlight++; rsvpVersion++;
     try {
-      await api(`/trainings/${trainingId}/rsvp`, { method: "POST", body: { status, reason } });
-      rsvpVersion++;
+      await post(`/trainings/${id}/rsvp`, { status, reason });
     } catch (e) {
-      // Fehlgeschlagen - alten Stand wiederherstellen (inkl. Zaehler)
-      t.myStatus = previous.myStatus;
-      t.myReason = previous.myReason;
-      t.zusageCount = previous.zusageCount;
-      t.vielleichtCount = previous.vielleichtCount;
-      t.absageCount = previous.absageCount;
+      Object.assign(t, previous);
       render();
-      alert(e.message);
+      toast(e.message, true);
     } finally {
-      rsvpInFlight--;
-      rsvpVersion++;
+      rsvpInFlight--; rsvpVersion++;
     }
   }
 
   // ---------- Statistik ----------
 
-  function statusIcon(status) {
-    if (status === "zusage") return '<span class="matrix-icon icon-yes">👍</span>';
-    if (status === "vielleicht") return '<span class="matrix-icon icon-maybe">❓</span>';
-    if (status === "absage") return '<span class="matrix-icon icon-no">👎</span>';
-    return '<span class="matrix-icon icon-none">○</span>'; // keine Antwort gegeben
-  }
+  const seasonLabel = () => state.statsSeasonId === "all" ? tx("Alle Saisonen") : state.stats && state.stats.seasonName ? state.stats.seasonName : tx("Alle Trainings");
 
   function renderStats() {
-    const seasonOptions = `
-      <option value="current" ${state.statsSeasonId === "current" ? "selected" : ""}>${tx("Aktuelle Saison")}</option>
-      ${state.seasons.map((s) => `<option value="${s.id}" ${String(state.statsSeasonId) === String(s.id) ? "selected" : ""}>${escapeHtml(s.name)}</option>`).join("")}
-      <option value="all" ${state.statsSeasonId === "all" ? "selected" : ""}>${tx("Alle Saisonen (gesamt)")}</option>
-    `;
-    const seasonPicker = `
-      <div class="card" style="margin-bottom:12px;">
-        <label>${tx("Saison")}</label>
-        <select id="stats-season-select">${seasonOptions}</select>
-      </div>`;
+    const s = state.stats;
+    const opt = (v, label) => `<option value="${v}" ${String(state.statsSeasonId) === String(v) ? "selected" : ""}>${esc(label)}</option>`;
+    const current = state.seasons.find((x) => x.id === state.currentSeasonId);
+    const picker = state.seasons.length === 0 ? "" : `
+      <label class="f"><span>${tx("Saison")}</span><select id="stats-season">
+        ${opt("current", current ? tx("{name} (läuft gerade)", { name: current.name }) : tx("Aktuelle Saison"))}
+        ${state.seasons.filter((x) => x.id !== state.currentSeasonId).map((x) => opt(x.id, x.name)).join("")}
+        ${opt("all", tx("Alle Saisonen (gesamt)"))}
+      </select></label>`;
+    if (!s) return `${picker}<section class="panel">${spinner(tx("Lade …"))}</section>`;
+    if (s.pastTrainingCount === 0) return `${picker}<section class="panel stack"><h2>${esc(seasonLabel())}</h2><p class="soft">${tx("Noch hat kein Training stattgefunden. Nach dem ersten Training erscheint hier die Beteiligung.")}</p></section>`;
 
-    if (!state.stats) return seasonPicker + `<div class="card"><p class="muted"><span class="spinner"></span> ${tx("Lade …")}</p></div>`;
-    if (state.stats.rows.length === 0) {
-      return seasonPicker + `<div class="card"><p class="empty">${tx("Noch keine Spieler registriert.")}</p></div>`;
-    }
-    const seasonLabel = state.statsSeasonId === "current"
-      ? (state.stats.seasonName ? tx('Saison "{name}"', { name: escapeHtml(state.stats.seasonName) }) : tx("keine aktive Saison hinterlegt, zeigt alle Trainings"))
-      : state.statsSeasonId === "all" ? tx("alle Saisonen") : tx('Saison "{name}"', { name: escapeHtml(state.stats.seasonName || "") });
-
-    const MATRIX_LIMIT = 15;
-    const allPastTrainings = state.stats.pastTrainings; // vom Server bereits neuestes zuerst sortiert
-    const visibleTrainings = state.statsMatrixExpanded ? allPastTrainings : allPastTrainings.slice(0, MATRIX_LIMIT);
-    const hasMore = allPastTrainings.length > MATRIX_LIMIT;
-
-    const dateHeaders = visibleTrainings.map((t) => {
-      const d = new Date(`${t.date}T00:00:00`);
-      return d.toLocaleDateString(I18N.locale(), { day: "2-digit", month: "2-digit" });
-    });
-
-    return seasonPicker + `
-      <div class="card">
-        <h2>${tx("Trainingsbeteiligung")} — ${seasonLabel}</h2>
-        <div class="stats-summary-bar"><b>${state.stats.pastTrainingCount}</b> ${tx("Trainings bereits stattgefunden")}${state.stats.trainingCount > state.stats.pastTrainingCount ? ` <span class="muted">${tx("(von {total} insgesamt geplant)", { total: state.stats.trainingCount })}</span>` : ""}</div>
-        ${hasMore ? `<p class="muted" style="font-size:12px;margin:-4px 0 8px;">${state.statsMatrixExpanded ? tx("Matrix zeigt die letzten {limit} von {total} Trainings (alle angezeigt).", { limit: MATRIX_LIMIT, total: allPastTrainings.length }) : tx("Matrix zeigt die letzten {limit} von {total} Trainings.", { limit: MATRIX_LIMIT, total: allPastTrainings.length })}</p>` : ""}
-        <div class="table-scroll">
-          <table class="matrix-table">
-            <thead>
-              <tr>
-                <th>${tx("Spieler")}</th>
-                <th>${tx("Teilnahme")}</th>
-                ${dateHeaders.map((d) => `<th style="text-align:center;">${d}</th>`).join("")}
-              </tr>
-            </thead>
-            <tbody>
-              ${state.stats.rows.map((r) => `<tr>
-                <td>${escapeHtml(r.name)}</td>
-                <td>${r.zusagen} <span class="muted">(${r.quote}%)</span></td>
-                ${visibleTrainings.map((t) => `<td style="text-align:center;">${statusIcon(r.byTraining[t.id])}</td>`).join("")}
-              </tr>`).join("")}
-            </tbody>
-          </table>
+    const me = s.rows.find((r) => r.id === state.me.id);
+    const last = (r, n) => s.pastTrainings.slice(0, n).map((t) => mark(r.byTraining[t.id])).reverse().join("");
+    return `
+      ${picker}
+      ${me ? `<section class="panel stack">
+        <h2>${tx("Deine Beteiligung")}</h2>
+        <div class="mine"><div class="big num">${me.quote}%</div><div style="text-align:right"><b class="num">${tx("{a} von {b} Trainings", { a: me.zusagen, b: s.pastTrainingCount })}</b><br><span class="soft small">${esc(seasonLabel())}</span></div></div>
+        <div class="bar"><i style="width:${me.quote}%"></i></div>
+        <div><div class="soft small" style="margin-bottom:5px">${tx("Deine letzten Trainings, das neueste rechts")}</div><div class="form">${last(me, 10)}</div></div>
+      </section>` : ""}
+      <section class="panel stack">
+        <div class="panel-head"><h2>${tx("Mannschaft")}</h2><span class="soft small num">${s.pastTrainingCount === 1 ? tx("1 Training bisher") : tx("{n} Trainings bisher", { n: s.pastTrainingCount })}</span></div>
+        <div class="seg" role="group">
+          <button type="button" data-act="stats-mode" data-mode="rank" aria-pressed="${state.statsMode === "rank"}">${tx("Rangliste")}</button>
+          <button type="button" data-act="stats-mode" data-mode="days" aria-pressed="${state.statsMode === "days"}">${tx("Tag für Tag")}</button>
         </div>
-        ${hasMore ? `<div style="margin-top:10px;"><button class="small secondary" id="btn-toggle-matrix">${state.statsMatrixExpanded ? tx("Nur die letzten {n} Trainings zeigen", { n: MATRIX_LIMIT }) : tx("Alle {n} Trainings anzeigen", { n: allPastTrainings.length })}</button></div>` : ""}
-        <p class="muted" style="margin-top:8px;font-size:11.5px;">${tx("👍 Zusage · ❓ Vielleicht · 👎 Absage · ○ keine Antwort gegeben. Jede Spalte rechts ist ein einzelnes, bereits stattgefundenes Training (neuestes zuerst) — nach rechts wischen/scrollen für weitere. \"Teilnahme\" zeigt Zusagen und Quote bezogen auf alle bisherigen Trainings dieser Saison (nicht nur die sichtbaren Spalten).")}</p>
-      </div>`;
+        ${state.statsMode === "rank" ? `<ol class="rank">${s.rows.map((r) => `
+          <li class="${r.id === state.me.id ? "me" : ""}">
+            <span class="pos">${1 + s.rows.filter((x) => x.zusagen > r.zusagen).length}</span><span class="who">${esc(r.name)}</span><span class="val">${r.zusagen} <span>${r.quote}%</span></span>
+            <div class="under"><div class="bar"><i style="width:${r.quote}%"></i></div><span class="form">${last(r, 5)}</span></div>
+          </li>`).join("")}</ol>
+          <p class="soft small">${tx("Gezählt werden Zusagen. Die fünf Kästchen zeigen die letzten Trainings, das neueste rechts.")}</p>` : renderMatrix(s)}
+        ${state.me.isAdmin ? `<div><button type="button" class="btn sm ghost" data-act="export-csv">${tx("Als Tabelle für Excel speichern")}</button></div>` : ""}
+      </section>`;
   }
 
-  function bindStats() {
-    const toggleMatrixBtn = document.getElementById("btn-toggle-matrix");
-    if (toggleMatrixBtn) {
-      toggleMatrixBtn.onclick = () => {
-        state.statsMatrixExpanded = !state.statsMatrixExpanded;
-        render();
-      };
-    }
-
-    const select = document.getElementById("stats-season-select");
-    if (select) {
-      select.onchange = async () => {
-        state.statsSeasonId = select.value;
-        state.stats = null;
-        render();
-        await loadStats();
-        render();
-      };
-    }
+  const MATRIX_LIMIT = 15;
+  function renderMatrix(s) {
+    const cols = state.matrixAll ? s.pastTrainings : s.pastTrainings.slice(0, MATRIX_LIMIT);
+    return `
+      <div class="scroll-x" data-scroll="matrix"><table class="matrix">
+        <thead><tr><th scope="col">${tx("Spieler")}</th><th scope="col">${tx("Dabei")}</th>${cols.map((t) => `<th scope="col">${esc(fmtDay(t.date, { day: "2-digit", month: "2-digit" }))}</th>`).join("")}</tr></thead>
+        <tbody>${s.rows.map((r) => `<tr><th scope="row">${esc(r.name)}</th><td class="num">${r.zusagen}</td>${cols.map((t) => `<td>${mark(r.byTraining[t.id])}</td>`).join("")}</tr>`).join("")}</tbody>
+      </table></div>
+      <div class="legend"><span>${mark("zusage")}${tx("Zusage")}</span><span>${mark("vielleicht")}${tx("Vielleicht")}</span><span>${mark("absage")}${tx("Absage")}</span><span>${mark("")}${tx("keine Antwort")}</span></div>
+      ${s.pastTrainings.length > MATRIX_LIMIT ? `<button type="button" class="link small" data-act="matrix-all">${state.matrixAll ? tx("Nur die letzten {n} Trainings zeigen", { n: MATRIX_LIMIT }) : tx("Alle {n} Trainings anzeigen", { n: s.pastTrainings.length })}</button>` : ""}`;
   }
 
-  // ---------- Verwaltung (ausschließlich für Trainer sichtbar) ----------
+  function exportCsv() {
+    const s = state.stats, days = [...s.pastTrainings].reverse();
+    // Texte, die mit = + - @ beginnen, wuerde Excel als Formel ausfuehren
+    const cell = (v) => { const t = String(v == null ? "" : v); return `"${(/^[=+\-@\t]/.test(t) ? "'" + t : t).replace(/"/g, '""')}"`; };
+    const rows = [[tx("Spieler"), tx("Zusagen"), tx("Vielleicht"), tx("Absagen"), tx("Keine Antwort"), tx("Quote %"), ...days.map((t) => fmtDate(t.date))]]
+      .concat(s.rows.map((r) => [r.name, r.zusagen, r.vielleicht, r.absagen, r.offen, r.quote, ...days.map((t) => (r.byTraining[t.id] ? statusLabel(r.byTraining[t.id]) : ""))]));
+    const blob = new Blob(["\ufeff" + rows.map((r) => r.map(cell).join(";")).join("\r\n")], { type: "text/csv;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `${tx("Statistik")}-${seasonLabel().replace(/[^\p{L}\d]+/gu, "-")}.csv`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  }
+
+  // ---------- Profil ----------
+
+  function renderProfile() {
+    const theme = store.get("theme") || "system";
+    const tBtn = (v, label) => `<button type="button" data-act="theme" data-theme-value="${v}" aria-pressed="${theme === v}">${label}</button>`;
+    return `
+      <section class="panel stack">
+        <div class="panel-head"><div style="min-width:0"><h2>${esc(state.me.name)} ${state.me.isAdmin ? `<span class="badge">${tx("Trainer")}</span>` : ""}</h2><p class="soft small" style="overflow-wrap:anywhere">${esc(state.me.email)}</p></div>
+          <button type="button" class="btn sm ghost" id="btn-logout" data-act="logout">${tx("Abmelden")}</button></div>
+        <form class="inline-form" data-form="my-name" data-keep novalidate>
+          ${field("my-name", "name", tx("Dein Name in der App"), { value: state.me.name, attrs: 'maxlength="60" autocomplete="name"' })}
+          <button class="btn ghost">${tx("Speichern")}</button>
+        </form>
+      </section>
+      <section class="panel" id="push-panel"><h2>${tx("Benachrichtigungen")}</h2>${renderPushBody()}</section>
+      <section class="panel stack">
+        <h2>${tx("Passwort ändern")}</h2>
+        ${state.me.mustChangePassword ? `<p>${tx("Du verwendest ein vorläufiges Passwort. Lege bitte ein eigenes fest.")}</p>` : ""}
+        <form class="stack" data-form="my-password" data-keep novalidate>
+          <input type="hidden" name="username" autocomplete="username" value="${esc(state.me.email)}">
+          ${field("pw-current", "current", tx("Bisheriges Passwort"), { type: "password", attrs: 'autocomplete="current-password"' })}
+          ${field("pw-next", "next", tx("Neues Passwort (mind. 6 Zeichen)"), { type: "password", attrs: 'autocomplete="new-password"' })}
+          ${errBox}
+          <div><button class="btn">${tx("Passwort ändern")}</button></div>
+        </form>
+      </section>
+      <section class="panel"><h2>${tx("Darstellung")}</h2><div class="seg" role="group">${tBtn("system", tx("Wie das Handy"))}${tBtn("light", tx("Hell"))}${tBtn("dark", tx("Dunkel"))}</div></section>`;
+  }
+
+  function applyTheme() {
+    const t = store.get("theme") || "system";
+    document.documentElement.dataset.theme = t === "system" ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : t;
+  }
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);
 
   // ---------- Benachrichtigungen (Spieler-Seite) ----------
 
@@ -1035,7 +805,7 @@
         const sub = await reg.pushManager.getSubscription();
         p.subscribed = !!sub;
         // Gerät beim aktuell angemeldeten Spieler (neu) eintragen - z. B. nach Konto-Wechsel am selben Handy
-        if (sub) await api("/push/subscribe", { method: "POST", body: { subscription: sub.toJSON() } }).catch(() => {});
+        if (sub) await post("/push/subscribe", { subscription: sub.toJSON() }).catch(() => {});
       } catch (e) {
         p.subscribed = false;
       }
@@ -1069,7 +839,7 @@
           }
         }
       }
-      await api("/push/subscribe", { method: "POST", body: { subscription: sub.toJSON() } });
+      await post("/push/subscribe", { subscription: sub.toJSON() });
       p.subscribed = true;
     } catch (e) {
       p.error = tx("Das hat nicht geklappt: ") + (e && e.message ? e.message : tx("unbekannter Fehler"));
@@ -1089,7 +859,7 @@
       if (sub) {
         const endpoint = sub.endpoint;
         await sub.unsubscribe();
-        await api("/push/unsubscribe", { method: "POST", body: { endpoint } });
+        await post("/push/unsubscribe", { endpoint });
       }
       p.subscribed = false;
     } catch (e) {
@@ -1106,66 +876,9 @@
       if (!state.push.supported || Notification.permission !== "granted") return;
       const reg = await navigator.serviceWorker.ready;
       const sub = await reg.pushManager.getSubscription();
-      if (sub) await api("/push/unsubscribe", { method: "POST", body: { endpoint: sub.endpoint } });
+      if (sub) await post("/push/unsubscribe", { endpoint: sub.endpoint });
     } catch (e) { /* nicht wichtig */ }
   }
-
-  function renderPushCard() {
-    const p = state.push;
-    if (!p.available) return "";
-    const wants = [];
-    if (p.types.reminder) wants.push(tx("eine Erinnerung, wenn du noch nicht abgestimmt hast"));
-    if (p.types.change) wants.push(tx("eine Nachricht, wenn ein Training geändert oder abgesagt wird"));
-    if (p.types.summary) wants.push(tx("die Übersicht der Zusagen (Trainer)"));
-    let body;
-    if (!p.supported) {
-      body = p.isIOS && !p.standalone
-        ? `<p class="muted">${tx("Auf dem iPhone funktionieren Benachrichtigungen, wenn die App auf dem Home-Bildschirm liegt: In Safari auf „Teilen“ tippen, „Zum Home-Bildschirm“ wählen und die App von dort öffnen.")}</p>`
-        : `<p class="muted">${tx("Dieses Gerät oder dieser Browser unterstützt keine Benachrichtigungen.")}</p>`;
-    } else if (p.permission === "denied") {
-      body = `<p class="muted">${tx("Benachrichtigungen sind für diese App blockiert. Erlaube sie in den Einstellungen deines Handys oder Browsers und lade die Seite neu.")}</p>`;
-    } else if (!p.subscribed) {
-      body = `
-        <p class="muted">${tx("Du bekommst {list}.", { list: wants.join(", ") })}</p>
-        <button id="btn-push-enable" ${p.busy ? "disabled" : ""}>${p.busy ? tx("Einen Moment …") : tx("Benachrichtigungen aktivieren")}</button>`;
-    } else {
-      const sw = (key, label) => `<label class="switch-row"><input type="checkbox" data-push-pref="${key}" ${p.prefs[key] ? "checked" : ""}> ${label}</label>`;
-      body = `
-        <p class="muted" style="margin-bottom:4px;">${tx("Auf diesem Gerät eingeschaltet. Du bekommst:")}</p>
-        ${p.types.reminder ? sw("reminder", tx("Erinnerung, wenn ich noch nicht abgestimmt habe")) : ""}
-        ${p.types.change ? sw("change", tx("Änderungen und Absagen von Trainings")) : ""}
-        ${p.types.summary ? sw("summary", tx("Übersicht der Zusagen (Trainer)")) : ""}
-        <div style="margin-top:10px;"><button class="small secondary" id="btn-push-disable" ${p.busy ? "disabled" : ""}>${tx("Auf diesem Gerät ausschalten")}</button></div>`;
-    }
-    return `
-      <div class="card">
-        <h2>${tx("Benachrichtigungen")}</h2>
-        ${body}
-        ${p.error ? `<div class="error">${escapeHtml(p.error)}</div>` : ""}
-      </div>`;
-  }
-
-  function bindPushCard() {
-    const en = document.getElementById("btn-push-enable");
-    if (en) en.onclick = enablePush;
-    const dis = document.getElementById("btn-push-disable");
-    if (dis) dis.onclick = disablePush;
-    document.querySelectorAll("[data-push-pref]").forEach((cb) => {
-      cb.onchange = async () => {
-        const key = cb.getAttribute("data-push-pref");
-        const value = cb.checked;
-        state.push.prefs[key] = value;
-        try {
-          await api("/push/prefs", { method: "POST", body: { [key]: value } });
-        } catch (e) {
-          state.push.prefs[key] = !value;
-          cb.checked = !value;
-          alert(e.message);
-        }
-      };
-    });
-  }
-
   // ---------- Benachrichtigungen (Trainer-Einstellungen) ----------
 
   async function loadNotifConfig() {
@@ -1230,7 +943,7 @@
   // Inhalt des aufklappbaren Bereichs "Benachrichtigungen"
   function renderNotifAdminCard() {
     const c = state.notifCfg;
-    if (!c) return `<p class="muted"><span class="spinner"></span> ${tx("Lade …")}</p>`;
+    if (!c) return `${spinner(tx("Lade …"))}`;
     const st = state.notifStatus || { devices: 0, players: 0, lastTick: null };
     const tickUrl = `${location.origin}/api/cron/tick`;
     const ageMin = st.lastTick ? (Date.now() - new Date(st.lastTick).getTime()) / 60000 : null;
@@ -1243,29 +956,29 @@
         const [fTitle, fBody] = bub.fields;
         const chips = (state.notifPlaceholders && state.notifPlaceholders[k.kind] || [])
           .filter((p) => !(bub.key === "change-cancel" && p === "aenderung"))
-          .map((p) => `<button type="button" class="chip" data-insert="{${p}}">${escapeHtml(NOTIF_CHIP_LABELS[p] || p)}</button>`).join("");
+          .map((p) => `<button type="button" class="ins" data-insert="{${p}}">${escapeHtml(NOTIF_CHIP_LABELS[p] || p)}</button>`).join("");
         return `
           ${bub.label ? `<div class="bubble-label">${bub.label}</div>` : ""}
           <div class="notif-bubble" data-bubble="${bub.key}">
             <img class="bubble-icon" src="/icons/icon-192.png" alt="">
             <div style="min-width:0;">
-              <div class="bubble-app">${tx("Trainingsplaner · jetzt")}</div>
+              <div class="bubble-app">${tx("Trainingsplaner, jetzt")}</div>
               <div class="bubble-title"></div>
               <div class="bubble-body"></div>
             </div>
           </div>
-          <div class="notif-actions"><button type="button" class="small secondary" data-edit-text="${bub.key}">${tx("Text ändern")}</button></div>
+          <div class="notif-actions"><button type="button" class="btn sm ghost" data-edit-text="${bub.key}">${tx("Text ändern")}</button></div>
           <div class="notif-editor" id="ed-${bub.key}" ${state.notifEditing === bub.key ? "" : "hidden"}>
             <label for="${bub.ids[0]}">${tx("Überschrift")}</label>
             <input type="text" id="${bub.ids[0]}" maxlength="80" value="${escapeHtml(cfg[fTitle])}" data-field-of="${bub.key}">
             <label for="${bub.ids[1]}">${tx("Nachricht")}</label>
             <textarea id="${bub.ids[1]}" rows="2" maxlength="200" data-field-of="${bub.key}">${escapeHtml(cfg[fBody])}</textarea>
-            <div class="muted" style="font-size:12px;margin-top:8px;">${tx("Antippen fügt ein Stück ein, das beim Senden automatisch ersetzt wird:")}</div>
+            <div class="soft small" style="margin-top:10px;">${tx("Antippen fügt ein Stück ein, das beim Senden automatisch ersetzt wird:")}</div>
             <div class="chips">${chips}</div>
             <div class="notif-actions" style="margin-top:0;">
-              <button type="button" class="small" data-save-text="${bub.key}">${tx("Speichern")}</button>
-              <button type="button" class="small secondary" data-default-text="${bub.key}">${tx("Standardtext")}</button>
-              <button type="button" class="small secondary" data-cancel-text="${bub.key}">${tx("Abbrechen")}</button>
+              <button type="button" class="btn sm" data-save-text="${bub.key}">${tx("Speichern")}</button>
+              <button type="button" class="btn sm ghost" data-default-text="${bub.key}">${tx("Standardtext")}</button>
+              <button type="button" class="btn sm ghost" data-cancel-text="${bub.key}">${tx("Abbrechen")}</button>
             </div>
             <div class="error" id="ed-${bub.key}-err"></div>
           </div>`;
@@ -1278,32 +991,32 @@
           </div>
           ${k.hours ? `<div class="notif-when">${tx("Senden")} <input type="number" id="nc-${k.kind}-hours" min="1" max="72" step="1" value="${cfg.hoursBefore}" aria-label="${tx("Stunden vor dem Training")}"> ${tx("Stunden vor dem Training")}</div>` : ""}
           ${bubblesHtml}
-          <div class="notif-actions" style="margin-top:12px;"><button type="button" class="small secondary btn-test-notif" data-kind="${k.kind}">${tx("Test an mich senden")}</button></div>
+          <div class="notif-actions" style="margin-top:12px;"><button type="button" class="btn sm ghost btn-test-notif" data-kind="${k.kind}">${tx("Test an mich senden")}</button></div>
         </div>`;
     };
 
     return `
       <div id="notif-root">
         ${state.notifAvailable ? "" : `<div class="error">${tx("Benachrichtigungen sind auf dem Server nicht verfügbar (Paket „web-push“ fehlt).")}</div>`}
-        <p class="muted" style="margin-top:14px;">${tx("Spieler schalten Benachrichtigungen selbst auf ihrem Handy ein (Reiter „Trainings“, ganz unten).")}</p>
-        <p class="muted" style="margin-top:6px;">${tx("Hier bearbeitest du die Texte für Spieler, die die App auf Deutsch nutzen. Die englischen Texte bearbeitest du, indem du oben (Weltsymbol) die Sprache auf English stellst.")}</p>
+        <p class="soft">${tx("Spieler schalten Benachrichtigungen selbst auf ihrem Handy ein (Reiter „Profil“).")}</p>
+        <p class="soft small" style="margin-top:6px;">${tx("Hier bearbeitest du die Texte für Spieler, die die App auf Deutsch nutzen. Die englischen Texte bearbeitest du, indem du oben (Weltsymbol) die Sprache auf English stellst.")}</p>
         <div class="status-chips">
-          <span class="chip-info">${st.devices === 1 ? tx("1 Gerät") : tx("{n} Geräte", { n: st.devices })} · ${st.players === 1 ? tx("1 Spieler") : tx("{n} Spieler", { n: st.players })} ${tx("angemeldet")}</span>
+          <span class="chip-info">${st.devices === 1 ? tx("1 Gerät") : tx("{n} Geräte", { n: st.devices })}, ${st.players === 1 ? tx("1 Spieler") : tx("{n} Spieler", { n: st.players })} ${tx("angemeldet")}</span>
           <span class="chip-info ${tickClass}">${tickText}</span>
         </div>
         <div class="save-flash" id="nc-flash" aria-live="polite"></div>
         ${NOTIF_KINDS.map(itemHtml).join("")}
         <details class="hint-box">
           <summary>${tx("Erinnerung und Übersicht pünktlich senden")}</summary>
-          <p class="muted" style="margin:0 0 8px;">${tx("Diese beiden Nachrichten brauchen einen Wecker, der die App regelmäßig „nachschauen“ lässt. Das erledigt ein kostenloser Dienst:")}</p>
+          <p class="soft" style="margin:0 0 8px;">${tx("Diese beiden Nachrichten brauchen einen Wecker, der die App regelmäßig „nachschauen“ lässt. Das erledigt ein kostenloser Dienst:")}</p>
           <ol>
             <li>${tx("Auf")} <b>cron-job.org</b> ${tx("kostenlos registrieren.")}</li>
             <li>${tx("Einen neuen „Cronjob“ anlegen und diese Adresse eintragen:")}</li>
             <li>${tx("Ausführung auf „alle 10 Minuten“ stellen.")}</li>
           </ol>
           <code class="url-box" id="tick-url">${escapeHtml(tickUrl)}</code>
-          <div style="margin:6px 0 12px;"><button type="button" class="small secondary" id="btn-copy-tick-url">${tx("Adresse kopieren")}</button></div>
-          <p class="muted" style="font-size:12px;margin:0 0 10px;">${tx("Ohne diesen Wecker schaut Vercel nur einmal am Tag nach, die Nachrichten kommen dann ungenau. Änderungen und Absagen werden immer sofort gesendet.")}</p>
+          <div style="margin:6px 0 12px;"><button type="button" class="btn sm ghost" id="btn-copy-tick-url">${tx("Adresse kopieren")}</button></div>
+          <p class="soft small" style="margin:0 0 12px;">${tx("Ohne diesen Wecker schaut Vercel nur einmal am Tag nach, die Nachrichten kommen dann ungenau. Änderungen und Absagen werden immer sofort gesendet.")}</p>
         </details>
       </div>`;
   }
@@ -1321,7 +1034,7 @@
       if (!isError) flashTimer = setTimeout(() => { el.textContent = ""; }, 2500);
     };
     const savePatch = async (patch) => {
-      const r = await api("/notifications/config", { method: "POST", body: patch });
+      const r = await post("/notifications/config", patch);
       state.notifCfg = r.config;
       const sum = document.querySelector('[data-opt="notif"] .opt-status');
       if (sum) sum.textContent = notifSummaryText();
@@ -1444,7 +1157,7 @@
         }
         btn.disabled = true;
         try {
-          const r = await api("/notifications/test", { method: "POST", body: { kind } });
+          const r = await post("/notifications/test", { kind });
           flash(tx("Test gesendet an {sent} von {devices} deiner Geräte.", { sent: r.sent, devices: r.devices }));
         } catch (e) {
           flash(e.message, true);
@@ -1466,1107 +1179,691 @@
     };
   }
 
-  async function loadLog() {
-    try {
-      const data = await api("/log");
-      state.logEntries = data.entries;
-      state.logRetentionDays = data.retentionDays;
-      state.logError = "";
-    } catch (e) {
-      state.logError = e.message;
+  function renderPushBody() {
+    const p = state.push;
+    const err = p.error ? `<div class="error">${esc(p.error)}</div>` : "";
+    if (!p.available) return `<p class="soft">${tx("Der Trainer hat Benachrichtigungen gerade ausgeschaltet.")}</p>`;
+    if (!p.supported) {
+      return `<p>${p.isIOS && !p.standalone
+        ? tx("Auf dem iPhone funktionieren Benachrichtigungen, wenn die App auf dem Home-Bildschirm liegt: In Safari auf „Teilen“ tippen, „Zum Home-Bildschirm“ wählen und die App von dort öffnen.")
+        : tx("Dieses Gerät oder dieser Browser unterstützt keine Benachrichtigungen.")}</p>`;
     }
-  }
-
-  function renderLogSection() {
-    if (state.logError) {
-      return `<div class="card"><h2>${tx("Protokoll")}</h2><div class="error">${escapeHtml(state.logError)}</div>
-        <div style="margin-top:10px;"><button class="small secondary" id="btn-log-refresh">${tx("Erneut versuchen")}</button></div></div>`;
+    if (p.permission === "denied") return `<p>${tx("Benachrichtigungen sind für diese App blockiert. Erlaube sie in den Einstellungen deines Handys oder Browsers und lade die Seite neu.")}</p>`;
+    if (!p.subscribed) {
+      const wants = [
+        p.types.reminder && tx("eine Erinnerung, wenn du noch nicht abgestimmt hast"),
+        p.types.change && tx("eine Nachricht, wenn ein Training geändert oder abgesagt wird"),
+        p.types.summary && tx("die Übersicht der Zusagen (Trainer)"),
+      ].filter(Boolean);
+      return `<div class="stack"><p class="soft">${tx("Du bekommst {list}.", { list: wants.join(", ") })}</p>${err}
+        <div><button type="button" class="btn" id="btn-push-enable" data-act="push-enable" ${p.busy ? "disabled" : ""}>${p.busy ? tx("Einen Moment …") : tx("Benachrichtigungen einschalten")}</button></div></div>`;
     }
-    if (!state.logEntries) {
-      return `<div class="card"><h2>${tx("Protokoll")}</h2><p class="muted"><span class="spinner"></span> ${tx("Lade …")}</p></div>`;
-    }
-    const TZ = "Europe/Vienna";
-    const dayKey = (d) => new Intl.DateTimeFormat("sv-SE", { timeZone: TZ }).format(d); // YYYY-MM-DD
-    const todayKey = dayKey(new Date());
-    const yesterdayKey = dayKey(new Date(Date.now() - 24 * 3600 * 1000));
-    const filters = [["alle", tx("Alle")], ["rsvp", tx("Rückmeldungen")], ["verwaltung", tx("Verwaltung")], ["konto", tx("Konten")]];
-    const list = state.logFilter === "alle" ? state.logEntries : state.logEntries.filter((e) => e.category === state.logFilter);
-    const shown = list.slice(0, state.logShown);
-
-    let html = "";
-    let lastDay = "";
-    shown.forEach((e) => {
-      const d = new Date(e.createdAt);
-      const key = dayKey(d);
-      if (key !== lastDay) {
-        lastDay = key;
-        const label = key === todayKey ? tx("Heute") : key === yesterdayKey ? tx("Gestern")
-          : d.toLocaleDateString(I18N.locale(), { timeZone: TZ, weekday: "short", day: "2-digit", month: "2-digit", year: "numeric" });
-        html += `<div class="log-day">${escapeHtml(label)}</div>`;
-      }
-      const time = d.toLocaleTimeString(I18N.locale(), { timeZone: TZ, hour: "2-digit", minute: "2-digit", hour12: false });
-      html += `
-        <div class="log-item log-${escapeHtml(e.category)}${e.tag ? ` log-tag-${escapeHtml(e.tag)}` : ""}">
-          <div class="log-time">${escapeHtml(time)}</div>
-          <div class="log-body"><b>${escapeHtml(e.actor || tx("Nicht angemeldet"))}</b> · ${escapeHtml(e.text)}</div>
-        </div>`;
-    });
-
+    const row = (key, label) => p.types[key] ? `<label class="setting-row"><span class="setting-title">${label}</span><input type="checkbox" class="toggle" data-push-pref="${key}" ${p.prefs[key] ? "checked" : ""}></label>` : "";
     return `
-      <div class="card">
-        <div class="top-bar">
-          <h2 style="margin:0;">${tx("Protokoll")}</h2>
-          <button class="small secondary" id="btn-log-refresh">${tx("Aktualisieren")}</button>
-        </div>
-        <p class="muted" style="margin:6px 0 10px;">${tx("Alle Aktionen der letzten {days} Tage (Zeiten in Wiener Zeit). Ältere Einträge werden automatisch gelöscht.", { days: state.logRetentionDays || 7 })}</p>
-        <div class="log-filters">
-          ${filters.map(([key, label]) => `<button class="small ${state.logFilter === key ? "" : "secondary"}" data-log-filter="${key}">${label}</button>`).join("")}
-        </div>
-        <div class="muted" style="margin:10px 0 0;">${list.length === 1 ? tx("1 Eintrag") : tx("{n} Einträge", { n: list.length })}</div>
-        ${list.length === 0 ? `<div class="empty">${tx("Keine Einträge in diesem Zeitraum.")}</div>` : html}
-        ${list.length > shown.length ? `<div style="margin-top:12px;"><button class="small secondary" id="btn-log-more">${tx("Mehr anzeigen ({n} weitere)", { n: list.length - shown.length })}</button></div>` : ""}
-      </div>`;
+      ${row("reminder", tx("Erinnerung, wenn ich noch nicht abgestimmt habe"))}
+      ${row("change", tx("Änderungen und Absagen von Trainings"))}
+      ${row("summary", tx("Übersicht der Zusagen (Trainer)"))}
+      ${err}
+      <button type="button" class="link small" id="btn-push-disable" data-act="push-disable" ${p.busy ? "disabled" : ""}>${tx("Auf diesem Gerät ausschalten")}</button>`;
   }
 
-  // Aufklappbarer Bereich in Verwaltung → Optionen (zeigt zugeklappt nur Titel + Kurzstatus)
+  // ---------- Verwaltung (nur fuer Trainer; der Server prueft jede Aktion zusaetzlich) ----------
+
+  function renderAdmin() {
+    const tabs = [["trainings", tx("Trainings")], ["spielplan", tx("Spielplan")], ["spieler", tx("Spieler")], ["optionen", tx("Optionen")], ["protokoll", tx("Protokoll")]];
+    const body = { trainings: adminTrainings, spielplan: adminMatches, spieler: adminPlayers, optionen: adminOptions, protokoll: renderLogSection }[state.adminSection];
+    return `
+      <div class="subnav" data-scroll="subnav">${tabs.map(([k, l]) => `<button type="button" data-act="admin-section" data-section="${k}" data-fk="as-${k}" ${state.adminSection === k ? 'aria-current="page"' : ""}>${l}</button>`).join("")}</div>
+      ${body()}`;
+  }
+
+  const formToggle = (kind, label, ic = "plus") => `<button type="button" class="btn ${state.adminForm === kind ? "ghost on" : "ghost"}" data-act="admin-form" data-form-kind="${kind}" data-fk="af-${kind}" aria-expanded="${state.adminForm === kind}">${ic ? icon(ic) : ""}${label}</button>`;
+
+  // Vorschlag fuer den Ort: der zuletzt am haeufigsten verwendete
+  function usualPlace() {
+    const n = {};
+    state.trainings.slice(-30).forEach((t) => { n[t.ort] = (n[t.ort] || 0) + 1; });
+    return Object.keys(n).sort((a, b) => n[b] - n[a])[0] || "";
+  }
+
+  // --- Trainings ---
+
+  function trainingFields(prefix, t) {
+    return `
+      <div class="grid2">${field(`${prefix}-date`, "date", tx("Datum"), { type: "date", value: t.date || "" })}${field(`${prefix}-time`, "time", tx("Uhrzeit"), { type: "time", value: t.time || "19:00" })}</div>
+      ${field(`${prefix}-ort`, "ort", tx("Ort"), { value: t.ort || "", attrs: `maxlength="120" placeholder="${tx("z. B. Sportplatz Hauptplatz 1")}"` })}
+      ${field(`${prefix}-note`, "note", tx("Hinweis (optional)"), { value: t.note || "", attrs: `maxlength="500" placeholder="${tx("z. B. Balldienst: Max und Julia")}"` })}`;
+  }
+
+  function adminTrainings() {
+    const week = trainingsInWeek();
+    const isThisWeek = toISODate(state.weekStart) === toISODate(thisWeek());
+    const days = [["1", tx("Mo"), 1], ["2", tx("Di"), 1], ["3", tx("Mi")], ["4", tx("Do"), 1], ["5", tx("Fr")], ["6", tx("Sa")], ["0", tx("So")]];
+    return `
+      <div class="btns">${formToggle("training", tx("Neues Training"))}${formToggle("series", tx("Serientermine"))}</div>
+      ${state.adminForm === "training" ? `
+      <form class="panel stack" data-form="new-training" data-keep novalidate>
+        <h2>${tx("Neues Training")}</h2>
+        ${trainingFields("new", { ort: usualPlace() })}
+        ${errBox}<div><button class="btn" id="btn-add-training">${tx("Training anlegen")}</button></div>
+      </form>` : ""}
+      ${state.adminForm === "series" ? `
+      <form class="panel stack" data-form="series" data-keep novalidate>
+        <h2>${tx("Serientermine")}</h2>
+        <p class="soft">${tx("Legt im gewählten Zeitraum an jedem ausgewählten Wochentag ein Training an. Schon vorhandene Termine werden übersprungen.")}</p>
+        <div><span class="f-label">${tx("Wochentage")}</span><div class="days">${days.map(([v, l, on]) => `<label><input type="checkbox" id="series-d${v}" name="day" value="${v}" ${on ? "checked" : ""}><span>${l}</span></label>`).join("")}</div></div>
+        <div class="grid2">${field("series-start", "start", tx("Von"), { type: "date" })}${field("series-end", "end", tx("Bis"), { type: "date" })}</div>
+        <div class="grid2">${field("series-time", "time", tx("Uhrzeit"), { type: "time", value: "19:00" })}${field("series-ort", "ort", tx("Ort"), { value: usualPlace(), attrs: 'maxlength="120"' })}</div>
+        ${field("series-note", "note", tx("Hinweis (optional)"), { attrs: 'maxlength="500"' })}
+        ${errBox}<div><button class="btn" id="btn-create-series">${tx("Serientermine anlegen")}</button></div>
+      </form>` : ""}
+      ${renderWeekNav(isThisWeek)}
+      ${week.length ? week.map(adminTrainingCard).join("") : `<p class="empty">${tx("Kein Training in dieser Woche.")}</p>`}`;
+  }
+
+  function adminTrainingCard(t) {
+    const panel = state.adminPanel && state.adminPanel.id === t.id ? state.adminPanel.kind : null;
+    const btn = (kind, label) => `<button type="button" class="btn sm ghost ${panel === kind ? "on" : ""}" data-act="admin-panel" data-kind="${kind}" data-fk="ap${t.id}${kind}" aria-expanded="${panel === kind}">${label}</button>`;
+    const drawer = !panel ? "" : `<div class="drawer">${{ rsvp: drawerRsvp, guests: drawerGuests, edit: drawerEdit, cancel: drawerCancel }[panel](t)}</div>`;
+    return `
+      <article class="tcard ${t.cancelled ? "cancelled" : ""}" data-admin-id="${t.id}">
+        <div class="tline">${dayBlock(t.date)}
+          <div class="tinfo"><b>${uhr(t.time)}</b><div>${esc(t.ort)}</div>${t.note ? `<div>${esc(t.note)}</div>` : ""}${t.cancelled && t.cancelReason ? `<div>${tx("Grund:")} ${esc(t.cancelReason)}</div>` : ""}</div>
+          ${t.cancelled ? `<span class="chip absage plain">${tx("Abgesagt")}</span>` : ""}
+        </div>
+        ${t.cancelled ? "" : `<button type="button" class="tally" data-act="admin-panel" data-kind="rsvp" data-fk="ap${t.id}rsvp" aria-expanded="${panel === "rsvp"}">${tallyInner(t)}<span class="more">${tx("Antworten eintragen")}${icon("down")}</span></button>`}
+        ${panel === "rsvp" ? drawer : ""}
+        <div class="acts">
+          ${t.cancelled ? `<button type="button" class="btn sm ghost" data-act="reinstate">${tx("Findet doch statt")}</button>` : btn("guests", t.guests.length ? tx("Gäste ({n})", { n: t.guests.length }) : tx("Gäste"))}
+          ${btn("edit", tx("Bearbeiten"))}
+          ${t.cancelled ? "" : btn("cancel", tx("Absagen …"))}
+          <button type="button" class="btn sm ghost danger" data-act="delete-training" aria-label="${tx("Training löschen")}" title="${tx("Training löschen")}">${icon("trash")}</button>
+        </div>
+        ${panel === "rsvp" ? "" : drawer}
+      </article>`;
+  }
+
+  // Alle Spieler mit ihrer Antwort; antippen zum Aendern (gilt auch nach der Abstimmfrist)
+  function drawerRsvp(t) {
+    const data = state.openOverview[t.id];
+    if (!data) return spinner(tx("Lade …"));
+    const all = ["offen", "zusage", "vielleicht", "absage"].flatMap((s) => data.groups[s].map((p) => Object.assign({ status: s === "offen" ? null : s }, p)))
+      .sort((a, b) => a.name.localeCompare(b.name, "de"));
+    const q = state.rsvpFilter.toLowerCase();
+    const list = all.filter((p) => p.name.toLowerCase().includes(q));
+    return `
+      <p class="soft small" style="margin-bottom:10px">${tx("Tippe auf einen Spieler, um seine Antwort einzutragen. Das geht auch nach der Abstimmfrist.")}</p>
+      ${all.length > 10 ? `<input type="search" id="rsvp-filter" data-filter="rsvpFilter" value="${esc(state.rsvpFilter)}" placeholder="${tx("Spieler suchen …")}" aria-label="${tx("Spieler suchen …")}" style="margin-bottom:6px">` : ""}
+      <div class="plist" data-scroll="rsvp${t.id}">${list.map((p) => {
+        const open = state.rsvpPlayer === p.id;
+        const chosen = open && state.rsvpPending ? state.rsvpPending : p.status;
+        return `<div class="prow" data-player="${p.id}">
+          <button type="button" data-act="rsvp-player" data-fk="rp${p.id}" aria-expanded="${open}"><span>${esc(p.name)}${p.reason ? `<small>${esc(p.reason)}</small>` : ""}</span>${statusChip(p.status)}</button>
+          ${open ? `<div class="open">
+            <div class="vote four">${["zusage", "vielleicht", "absage"].map((s) => `<button type="button" data-act="rsvp-set" data-status="${s}" aria-pressed="${chosen === s}">${icon(STATUS_ICON[s])}<span>${statusLabel(s)}</span></button>`).join("")}<button type="button" data-act="rsvp-set" data-status="offen" aria-pressed="false">${icon("minus")}<span>${tx("Offen")}</span></button></div>
+            ${state.rsvpPending ? `<form class="inline-form" data-form="rsvp-reason" data-keep novalidate>${field(`rsvp-reason-${p.id}`, "reason", tx("Grund"), { attrs: 'maxlength="300" autocomplete="off"' })}<button class="btn">${tx("Speichern")}</button></form><div class="error" id="rsvp-err" role="alert"></div>` : ""}
+          </div>` : ""}</div>`;
+      }).join("") || `<p class="empty">${tx("Niemand gefunden.")}</p>`}</div>`;
+  }
+
+  function drawerGuests(t) {
+    return `<div class="stack">
+      ${t.guests.length ? `<div class="guests">${t.guests.map((g) => `<span>${esc(g.name)}<button type="button" data-act="remove-guest" data-guest="${g.id}" aria-label="${tx("{name} entfernen", { name: esc(g.name) })}">${icon("x")}</button></span>`).join("")}</div>` : `<p class="soft">${tx("Noch keine Gastspieler für dieses Training.")}</p>`}
+      <form class="inline-form" data-form="add-guest" data-keep novalidate>${field(`guest-${t.id}`, "name", tx("Name des Gastspielers"), { attrs: 'maxlength="60" autocomplete="off"' })}<button class="btn">${tx("Hinzufügen")}</button></form>
+    </div>`;
+  }
+
+  function drawerEdit(t) {
+    return `<form class="stack" data-form="edit-training" data-keep novalidate>${trainingFields(`et-${t.id}`, t)}${errBox}
+      <div class="btns"><button class="btn sm">${tx("Speichern")}</button><button type="button" class="btn sm ghost" data-act="close-panel">${tx("Abbrechen")}</button></div></form>`;
+  }
+
+  function drawerCancel(t) {
+    return `<form class="stack" data-form="cancel-training" data-keep novalidate>
+      <p class="soft">${tx("Das Training bleibt als „Abgesagt“ sichtbar und zählt nicht in der Statistik. Wer Benachrichtigungen eingeschaltet hat, erfährt es sofort.")}</p>
+      ${field(`cr-${t.id}`, "reason", tx("Grund (optional)"), { attrs: `maxlength="200" placeholder="${tx("z. B. Platz gesperrt")}"` })}${errBox}
+      <div class="btns"><button class="btn sm danger">${tx("Training absagen")}</button><button type="button" class="btn sm ghost" data-act="close-panel">${tx("Abbrechen")}</button></div></form>`;
+  }
+
+  // --- Spielplan ---
+
+  function matchFields(prefix, m) {
+    return `
+      ${field(`${prefix}-opponent`, "opponent", tx("Gegner"), { value: m.opponent || "", attrs: `maxlength="80" placeholder="${tx("z. B. FC Münzkirchen")}"` })}
+      <div class="grid2">${field(`${prefix}-date`, "date", tx("Datum"), { type: "date", value: m.date || "" })}${field(`${prefix}-time`, "time", tx("Uhrzeit"), { type: "time", value: m.time || "" })}</div>
+      <label class="f" for="${prefix}-home"><span>${tx("Heim oder auswärts")}</span><select id="${prefix}-home" name="isHome"><option value="1" ${m.isHome !== false ? "selected" : ""}>${tx("Heimspiel")}</option><option value="0" ${m.isHome === false ? "selected" : ""}>${tx("Auswärtsspiel")}</option></select></label>
+      <div class="grid2">${field(`${prefix}-round`, "round", tx("Runde (optional)"), { value: m.round || "", attrs: `maxlength="60" placeholder="${tx("z. B. Runde 14")}"` })}${field(`${prefix}-ref`, "referee", tx("Schiedsrichter (optional)"), { value: m.referee || "", attrs: 'maxlength="80"' })}</div>
+      ${field(`${prefix}-ort`, "ort", tx("Ort (optional)"), { value: m.ort || "", attrs: 'maxlength="120"' })}
+      ${field(`${prefix}-note`, "note", tx("Hinweis (optional)"), { value: m.note || "", attrs: 'maxlength="300"' })}
+      ${field(`${prefix}-logo`, "opponentLogoUrl", tx("Logo des Gegners (Bild-Adresse, optional)"), { value: m.opponentLogoUrl || "", attrs: 'placeholder="https://…" inputmode="url" autocapitalize="off"' })}`;
+  }
+
+  function adminMatches() {
+    const upcoming = upcomingMatches();
+    const past = state.matches.filter(matchOver).sort(byTime).reverse();
+    const LIMIT = 8;
+    const shown = state.allMatches ? upcoming : upcoming.slice(0, LIMIT);
+    const row = (m) => state.editingMatchId === m.id
+      ? `<form class="stack drawer" data-form="edit-match" data-match="${m.id}" data-keep novalidate>${matchFields(`em-${m.id}`, m)}${errBox}<div class="btns"><button class="btn sm">${tx("Speichern")}</button><button type="button" class="btn sm ghost" data-act="cancel-edit-match">${tx("Abbrechen")}</button></div></form>`
+      : `<div data-match="${m.id}">${matchRow(m, `<div class="btns" style="flex-wrap:nowrap"><button type="button" class="btn sm ghost" data-act="edit-match">${tx("Bearbeiten")}</button><button type="button" class="btn sm ghost danger" data-act="delete-match" aria-label="${tx("Spiel löschen")}" title="${tx("Spiel löschen")}">${icon("trash")}</button></div>`)}</div>`;
+    return `
+      <div class="btns">${formToggle("match", tx("Neues Spiel"))}${formToggle("import", tx("Liste importieren"))}</div>
+      ${state.adminForm === "match" ? `<form class="panel stack" data-form="new-match" data-keep novalidate><h2>${tx("Neues Spiel")}</h2>${matchFields("nm", {})}${errBox}<div><button class="btn" id="btn-save-next-match">${tx("Spiel anlegen")}</button></div></form>` : ""}
+      ${state.adminForm === "import" ? `
+      <form class="panel stack" data-form="import-matches" data-keep novalidate>
+        <h2>${tx("Spielplan importieren")}</h2>
+        <p class="soft">${tx("So geht’s am schnellsten: Vorlage kopieren, einer KI wie Claude den Spielplan der neuen Saison geben und um genau dieses Format bitten. Die Antwort hier einfügen.")}</p>
+        <div class="btns"><button type="button" class="btn sm ghost" id="btn-copy-format" data-act="copy-format">${tx("Vorlage kopieren")}</button></div>
+        <label class="f" for="bulk-json"><span>${tx("Liste der Spiele")}</span><textarea class="code" id="bulk-json" name="json" spellcheck="false" placeholder="${esc(BULK_MATCH_FORMAT_EXAMPLE)}"></textarea></label>
+        <p class="soft small">${tx("Nötig sind opponent, date, time und isHome. Möglich sind auch round, opponentLogoUrl, ort, referee und note.")}</p>
+        ${errBox}<div><button class="btn" id="btn-bulk-import-matches">${tx("Spiele importieren")}</button></div>
+      </form>` : ""}
+      <section class="panel">
+        <h2>${upcoming.length === 1 ? tx("1 Spiel steht bevor") : tx("{n} Spiele stehen bevor", { n: upcoming.length })}</h2>
+        <div>${shown.map(row).join("") || `<p class="empty">${tx("Trage ein Spiel ein, dann erscheint es bei allen auf der Startseite.")}</p>`}</div>
+        ${upcoming.length > LIMIT ? `<button type="button" class="link small" data-act="all-matches">${state.allMatches ? tx("Weniger anzeigen") : tx("Alle {n} Spiele anzeigen", { n: upcoming.length })}</button>` : ""}
+      </section>
+      ${past.length ? `<section class="panel"><button type="button" class="link" data-act="past-matches">${state.showPastMatches ? tx("Vergangene Spiele ausblenden") : past.length === 1 ? tx("1 vergangenes Spiel anzeigen") : tx("{n} vergangene Spiele anzeigen", { n: past.length })}</button>${state.showPastMatches ? `<div>${past.map(row).join("")}</div>` : ""}</section>` : ""}`;
+  }
+
+  // --- Spieler ---
+
+  function adminPlayers() {
+    const q = state.playersFilter.toLowerCase();
+    const list = state.players.filter((p) => p.name.toLowerCase().includes(q) || p.email.toLowerCase().includes(q));
+    return `
+      <section class="panel">
+        <h2>${state.players.length === 1 ? tx("1 Spieler") : tx("{n} Spieler", { n: state.players.length })}</h2>
+        <input type="search" id="players-filter" data-filter="playersFilter" value="${esc(state.playersFilter)}" placeholder="${tx("Spieler suchen …")}" aria-label="${tx("Spieler suchen …")}" style="margin-bottom:6px">
+        <div class="plist" style="max-height:none" data-scroll="players">${list.map((p) => {
+          const open = state.playerOpen === p.id, self = p.id === state.me.id;
+          return `<div class="prow" data-player="${p.id}">
+            <button type="button" data-act="open-player" data-fk="pl${p.id}" aria-expanded="${open}"><span>${esc(p.name)}<small>${esc(p.email)}</small></span>${p.isAdmin ? `<span class="badge">${tx("Trainer")}</span>` : ""}${icon("down")}</button>
+            ${open ? `<div class="open"><div class="btns">
+              ${self ? "" : `<button type="button" class="btn sm ghost" data-act="reset-password">${tx("Neues Passwort vergeben")}</button>`}
+              <button type="button" class="btn sm ghost" data-act="toggle-admin">${p.isAdmin ? tx("Trainer-Rechte entziehen") : tx("Zum Trainer machen")}</button>
+              ${self ? "" : `<button type="button" class="btn sm ghost danger" data-act="delete-player">${tx("Spieler löschen")}</button>`}
+            </div></div>` : ""}</div>`;
+        }).join("") || `<p class="empty">${tx("Niemand gefunden.")}</p>`}</div>
+      </section>`;
+  }
+
+  // --- Optionen ---
+
+  // Aufklappbarer Bereich (zeigt zugeklappt nur Titel + Kurzstatus)
   function optSection(key, title, status, bodyHtml) {
     return `
-      <details class="card opt-section" data-opt="${key}" ${state.optOpen[key] ? "open" : ""}>
-        <summary><span class="opt-title">${escapeHtml(title)}</span><span class="opt-status">${escapeHtml(status || "")}</span></summary>
+      <details class="opt-section" data-opt="${key}" ${state.optOpen[key] ? "open" : ""}>
+        <summary><span class="opt-title">${esc(title)}</span><span class="opt-status">${esc(status || "")}</span>${icon("down")}</summary>
         <div class="opt-body">${bodyHtml}</div>
       </details>`;
   }
 
-  function renderSeasonRow(s, canDelete) {
+  const switchRow = (id, title, hint, on) => `
+    <label class="setting-row" for="${id}"><span><span class="setting-title">${title}</span><br><span class="setting-hint">${hint}</span></span><input type="checkbox" class="toggle" id="${id}" ${on ? "checked" : ""}></label>`;
+
+  // Vorschlag fuer eine neue Saison: schliesst an die letzte an (Trainer kann alles anpassen)
+  function suggestSeason() {
+    const lastEnd = state.seasons.map((s) => s.endDate).sort().pop();
+    const from = lastEnd && lastEnd >= todayKey() ? addDays(localDay(lastEnd), 1) : localDay(todayKey());
+    const spring = from.getMonth() < 6;
+    const year = from.getFullYear();
+    return spring
+      ? { name: tx("Frühjahrssaison {year}", { year }), start: toISODate(from), end: `${year}-06-30` }
+      : { name: tx("Herbstsaison {year}", { year }), start: toISODate(from), end: `${year}-12-31` };
+  }
+
+  function seasonRow(s) {
     if (state.editingSeasonId === s.id) {
-      return `
-        <div class="list-item" style="display:block;" data-season-edit-id="${s.id}">
-          <label>${tx("Name")}</label>
-          <input type="text" class="se-name" value="${escapeHtml(s.name)}">
-          <div class="row">
-            <div><label>${tx("Von")}</label><input type="date" class="se-start" value="${escapeHtml(s.startDate)}"></div>
-            <div><label>${tx("Bis")}</label><input type="date" class="se-end" value="${escapeHtml(s.endDate)}"></div>
-          </div>
-          <div class="error se-error"></div>
-          <div style="margin-top:8px;display:flex;gap:8px;">
-            <button class="small btn-save-season" data-season-id="${s.id}">${tx("Speichern")}</button>
-            <button class="small secondary btn-cancel-season">${tx("Abbrechen")}</button>
-          </div>
-        </div>`;
+      return `<form class="stack drawer" data-form="edit-season" data-season="${s.id}" data-keep novalidate>
+        ${field(`se-${s.id}-name`, "name", tx("Name"), { value: s.name, attrs: 'maxlength="80"' })}
+        <div class="grid2">${field(`se-${s.id}-start`, "startDate", tx("Von"), { type: "date", value: s.startDate })}${field(`se-${s.id}-end`, "endDate", tx("Bis"), { type: "date", value: s.endDate })}</div>
+        ${errBox}<div class="btns"><button class="btn sm">${tx("Speichern")}</button><button type="button" class="btn sm ghost" data-act="cancel-season">${tx("Abbrechen")}</button></div></form>`;
     }
-    return `
-      <div class="list-item">
-        <span>${escapeHtml(s.name)} <span class="muted">(${fmtDate(s.startDate)} – ${fmtDate(s.endDate)})</span></span>
-        <span>
-          <button class="small secondary btn-edit-season" data-season-id="${s.id}">${tx("Bearbeiten")}</button>
-          ${canDelete ? `<button class="small secondary btn-delete-season" data-season-id="${s.id}">${tx("Löschen")}</button>` : ""}
-        </span>
-      </div>`;
+    const current = s.id === state.currentSeasonId;
+    return `<div class="list-item" data-season="${s.id}"><span><b>${esc(s.name)}</b> ${current ? `<span class="badge">${tx("läuft gerade")}</span>` : ""}<br><span class="soft small">${fmtDate(s.startDate)} – ${fmtDate(s.endDate)}</span></span>
+      <span class="btns"><button type="button" class="btn sm ghost" data-act="edit-season">${tx("Bearbeiten")}</button>${current ? "" : `<button type="button" class="btn sm ghost danger" data-act="delete-season" aria-label="${tx("Saison löschen")}" title="${tx("Saison löschen")}">${icon("trash")}</button>`}</span></div>`;
   }
 
-  function renderAdmin() {
-    const visible = trainingsInCurrentWeek();
-    const now = Date.now();
-    const allMatchesSorted = [...state.matches].sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
-    const upcomingMatches = allMatchesSorted.filter((m) => new Date(`${m.date}T${m.time}:00`).getTime() >= now);
-    const pastMatches = allMatchesSorted.filter((m) => new Date(`${m.date}T${m.time}:00`).getTime() < now);
-    const matchesToShow = state.showPastMatches ? allMatchesSorted : upcomingMatches;
-
-    const currentSeason = state.seasons.find((s) => s.id === state.currentSeasonId);
-    const otherSeasons = state.seasons.filter((s) => s.id !== state.currentSeasonId);
-
+  function adminOptions() {
+    const current = state.seasons.find((s) => s.id === state.currentSeasonId);
+    const sug = suggestSeason();
     return `
-      <div class="tabs admin-tabs">
-          <button class="${state.adminSection === "trainings" ? "" : "secondary"}" data-admin-section="trainings">${tx("Trainings")}</button>
-          <button class="${state.adminSection === "spielplan" ? "" : "secondary"}" data-admin-section="spielplan">${tx("Spielplan")}</button>
-          <button class="${state.adminSection === "spieler" ? "" : "secondary"}" data-admin-section="spieler">${tx("Spieler")}</button>
-          <button class="${state.adminSection === "optionen" ? "" : "secondary"}" data-admin-section="optionen">${tx("Optionen")}</button>
-          <button class="${state.adminSection === "protokoll" ? "" : "secondary"}" data-admin-section="protokoll">${tx("Protokoll")}</button>
-      </div>
-
-      <div class="admin-section" data-section="trainings" ${state.adminSection === "trainings" ? "" : "hidden"}>
-      <div class="card">
-        <h2>${tx("Trainings verwalten &amp; Gastspieler eintragen")}</h2>
-        ${renderWeekNav()}
-        ${state.trainings.length === 0 ? tx('<p class="empty">Noch keine Trainings.</p>') : visible.length === 0 ? tx('<p class="empty">Keine Trainings in dieser Woche.</p>') : visible.map((t) => {
-          const guests = t.guests || [];
-          const isEditing = state.editingTrainingId === t.id;
-          return `
-          <div class="training" data-admin-id="${t.id}">
-            ${isEditing ? `
-            <div class="row">
-              <div><label>${tx("Datum")}</label><input type="date" class="edit-date" value="${t.date}"></div>
-              <div><label>${tx("Uhrzeit")}</label><input type="time" class="edit-time" value="${t.time}"></div>
-            </div>
-            <label>${tx("Ort")}</label>
-            <input type="text" class="edit-ort" value="${escapeHtml(t.ort || "")}">
-            <label>${tx("Hinweis (optional)")}</label>
-            <input type="text" class="edit-note" value="${escapeHtml(t.note || "")}">
-            <div class="error edit-error" style="display:none;"></div>
-            <div class="row" style="margin-top:8px;">
-              <button class="small btn-save-training" style="flex:0 0 auto;">${tx("Speichern")}</button>
-              <button class="small secondary btn-cancel-edit-training" style="flex:0 0 auto;">${tx("Abbrechen")}</button>
-            </div>
-            ` : `
-            <div class="head">
-              <div>
-                <div class="when">${fmtDate(t.date)} · ${uhr(t.time)}</div>
-                <div class="where">${escapeHtml(t.ort || "")}</div>
-                ${t.note ? `<div class="muted" style="margin-top:4px;">${escapeHtml(t.note)}</div>` : ""}
-              </div>
-              <span class="row" style="max-width:200px;">
-                <button class="small secondary btn-edit-training">${tx("Bearbeiten")}</button>
-                <button class="small secondary btn-delete-training">${tx("Löschen")}</button>
-              </span>
-            </div>
-            <label style="margin-top:10px;">${tx("Gastspieler für dieses Training hinzufügen")}</label>
-            <div class="row">
-              <input type="text" class="guest-name-input" placeholder="${tx("Name des Gastspielers")}">
-              <button class="small btn-add-guest" style="flex:0 0 auto;">${tx("Hinzufügen")}</button>
-            </div>
-            <div class="guest-error error" style="display:none;"></div>
-            ${guests.length > 0 ? `
-            <div style="margin-top:8px;">
-              ${guests.map((g) => `<span class="pill zusage" style="margin:2px 4px 2px 0;">${escapeHtml(g.name)} <a href="#" class="guest-remove" data-guest-id="${g.id}" style="color:inherit;text-decoration:none;">✕</a></span>`).join("")}
-            </div>` : `<p class="muted" style="margin-top:8px;">${tx("Noch keine Gastspieler für dieses Training.")}</p>`}
-
-            <label style="margin-top:14px;">${tx("Rückmeldung für einen Spieler eintragen/ändern")}</label>
-            <p class="muted" style="font-size:11.5px;margin:2px 0 6px;">${tx("Z. B. wenn die Abstimmfrist (1 Std. vor Trainingsbeginn) schon vorbei ist, oder um rückwirkend etwas einzutragen.")}</p>
-            <select class="admin-rsvp-player">
-              <option value="">${tx("– Spieler wählen –")}</option>
-              ${state.players.map((p) => `<option value="${p.id}">${escapeHtml(p.name)}</option>`).join("")}
-            </select>
-            <div class="rsvp-buttons admin-rsvp-buttons" style="margin-top:8px;">
-              <button data-status="zusage" class="inactive">${tx("Zusage")}</button>
-              <button data-status="vielleicht" class="inactive">${tx("Vielleicht")}</button>
-              <button data-status="absage" class="inactive">${tx("Absage")}</button>
-            </div>
-            <div class="admin-rsvp-reason-box" style="display:none;margin-top:8px;">
-              <textarea class="admin-rsvp-reason-input" placeholder="${tx("Grund (Pflichtfeld bei Vielleicht/Absage)")}"></textarea>
-              <div class="error admin-rsvp-reason-error" style="display:none;">${tx("Bitte einen Grund angeben.")}</div>
-              <div style="margin-top:6px;"><button class="small admin-rsvp-save">${tx("Speichern")}</button></div>
-            </div>
-            <div class="admin-rsvp-error error" style="display:none;"></div>
-            <div class="admin-rsvp-status muted" style="margin-top:4px;font-size:12px;">${escapeHtml(state.adminRsvpFeedback[t.id] || "")}</div>
-            `}
-          </div>`;
-        }).join("")}
-      </div>
-
-      <div class="card">
-        <h2>${tx("Neues Training anlegen")}</h2>
-        <div class="row">
-          <div><label>${tx("Datum")}</label><input type="date" id="new-date"></div>
-          <div><label>${tx("Uhrzeit")}</label><input type="time" id="new-time" value="19:00"></div>
-        </div>
-        <label>${tx("Ort")}</label>
-        <input type="text" id="new-ort" placeholder="${tx("z. B. Sportplatz Hauptplatz 1")}">
-        <label>${tx("Hinweis (optional)")}</label>
-        <input type="text" id="new-note" placeholder="${tx("z. B. Balldienst: Max &amp; Julia, Zusatztraining …")}">
-        <div id="new-error" class="error"></div>
-        <div style="margin-top:12px;"><button id="btn-add-training">${tx("Training anlegen")}</button></div>
-      </div>
-
-      <div class="card">
-        <h2>${tx("Serientermine anlegen")}</h2>
-        <p class="muted">${tx("Legt für jeden ausgewählten Wochentag im gewählten Zeitraum automatisch ein Training an — praktisch für eine ganze Saison auf einmal.")}</p>
-        <label>${tx("Wochentage")}</label>
-        <div class="weekday-checks">
-          <label><input type="checkbox" id="series-mo" checked> ${tx("Mo")}</label>
-          <label><input type="checkbox" id="series-di" checked> ${tx("Di")}</label>
-          <label><input type="checkbox" id="series-mi"> ${tx("Mi")}</label>
-          <label><input type="checkbox" id="series-do" checked> ${tx("Do")}</label>
-          <label><input type="checkbox" id="series-fr"> ${tx("Fr")}</label>
-          <label><input type="checkbox" id="series-sa"> ${tx("Sa")}</label>
-          <label><input type="checkbox" id="series-so"> ${tx("So")}</label>
-        </div>
-        <div class="row">
-          <div><label>${tx("Uhrzeit")}</label><input type="time" id="series-time" value="19:00"></div>
-          <div><label>${tx("Ort")}</label><input type="text" id="series-ort" placeholder="${tx("z. B. Sportplatz Hauptplatz 1")}"></div>
-        </div>
-        <label>${tx("Hinweis (optional)")}</label>
-        <input type="text" id="series-note" placeholder="${tx("z. B. Sommer-Trainingsblock")}">
-        <div class="row">
-          <div><label>${tx("Von")}</label><input type="date" id="series-start"></div>
-          <div><label>${tx("Bis")}</label><input type="date" id="series-end"></div>
-        </div>
-        <div id="series-error" class="error"></div>
-        <div id="series-status" class="info"></div>
-        <div style="margin-top:12px;"><button id="btn-create-series">${tx("Serientermine erstellen")}</button></div>
-      </div>
-      </div>
-
-      <div class="admin-section" data-section="spielplan" ${state.adminSection === "spielplan" ? "" : "hidden"}>
-      <div class="card">
-        <div class="top-bar">
-          <h2 style="margin:0;">${tx("Spielplan ({n} bevorstehend)", { n: upcomingMatches.length })}</h2>
-          <button class="small secondary" id="btn-toggle-matches-list">${state.matchesListOpen ? tx("Ausblenden") : tx("Anzeigen")}</button>
-        </div>
-        <p class="muted">${tx("Das zeitlich nächste Spiel wird automatisch oben im Trainingsplan als Banner angezeigt.")}</p>
-
-        ${state.matchesListOpen ? `
-        ${matchesToShow.length === 0 ? `<p class="empty">${state.showPastMatches ? tx("Noch keine Spiele eingetragen.") : tx("Keine bevorstehenden Spiele eingetragen.")}</p>` : matchesToShow.map((m) => {
-          const isEditingMatch = state.editingMatchId === m.id;
-          if (isEditingMatch) {
-            return `
-            <div class="training" data-match-edit-id="${m.id}">
-              <div class="row">
-                <div><label>${tx("Gegner")}</label><input type="text" class="em-opponent" value="${escapeHtml(m.opponent)}"></div>
-                <div><label>${tx("Heim/Auswärts")}</label>
-                  <select class="em-is-home">
-                    <option value="1" ${m.isHome ? "selected" : ""}>${tx("Heimspiel")}</option>
-                    <option value="0" ${!m.isHome ? "selected" : ""}>${tx("Auswärtsspiel")}</option>
-                  </select>
-                </div>
-              </div>
-              <div class="row">
-                <div><label>${tx("Datum")}</label><input type="date" class="em-date" value="${m.date}"></div>
-                <div><label>${tx("Uhrzeit")}</label><input type="time" class="em-time" value="${m.time}"></div>
-              </div>
-              <label>${tx("Gegner-Logo (Bild-URL, optional)")}</label>
-              <input type="text" class="em-logo" value="${escapeHtml(m.opponentLogoUrl || "")}">
-              <div class="row">
-                <div><label>${tx("Runde (optional)")}</label><input type="text" class="em-round" value="${escapeHtml(m.round || "")}"></div>
-                <div><label>${tx("Schiedsrichter (optional)")}</label><input type="text" class="em-referee" value="${escapeHtml(m.referee || "")}"></div>
-              </div>
-              <label>${tx("Ort (optional)")}</label>
-              <input type="text" class="em-ort" value="${escapeHtml(m.ort || "")}">
-              <label>${tx("Hinweis (optional)")}</label>
-              <input type="text" class="em-note" value="${escapeHtml(m.note || "")}">
-              <div class="error em-error" style="display:none;"></div>
-              <div class="row" style="margin-top:8px;">
-                <button class="small btn-save-match" style="flex:0 0 auto;">${tx("Speichern")}</button>
-                <button class="small secondary btn-cancel-edit-match" style="flex:0 0 auto;">${tx("Abbrechen")}</button>
-              </div>
-            </div>`;
-          }
-          return `
-          <div class="list-item">
-            <span style="display:flex;align-items:center;gap:8px;">
-              ${m.opponentLogoUrl ? `<img src="${escapeHtml(m.opponentLogoUrl)}" alt="" class="match-logo-sm">` : ""}
-              <span>${m.round ? `<span class="muted">${escapeHtml(m.round)}:</span> ` : ""}${m.isHome ? `${CLUB_NAME} – ${escapeHtml(m.opponent)}` : `${escapeHtml(m.opponent)} – ${CLUB_NAME}`} <span class="muted">(${fmtDate(m.date)}, ${uhr(m.time)})</span></span>
-            </span>
-            <span class="row" style="max-width:200px;">
-              <button class="small secondary btn-edit-match" data-match-id="${m.id}">${tx("Bearbeiten")}</button>
-              <button class="small secondary btn-delete-match" data-match-id="${m.id}">${tx("Löschen")}</button>
-            </span>
-          </div>`;
-        }).join("")}
-        ${pastMatches.length > 0 ? `
-        <div style="margin-top:10px;">
-          <button class="small secondary" id="btn-toggle-past-matches">${state.showPastMatches ? tx("Vergangene Spiele ausblenden") : tx("{n} vergangene Spiele anzeigen", { n: pastMatches.length })}</button>
-        </div>` : ""}
-        ` : ""}
-
-        <details style="margin-top:16px;">
-          <summary style="cursor:pointer;font-weight:600;font-size:13.5px;color:var(--grass-dark);">${tx("📥 Mehrere Spiele auf einmal importieren (z. B. für eine neue Saison)")}</summary>
-          <p class="muted" style="margin-top:8px;">
-            ${tx("Praktisch für den Saisonstart: Statt jedes Spiel einzeln einzutippen, hier eine\n            Liste im JSON-Format einfügen. Genau dieses Format kann z. B. eine KI (wie Claude)\n            anhand des Spielplans einer neuen Saison für euch erzeugen — einfach den Spielplan\n            (z. B. von fan.at) nennen und um eine Liste \"in diesem exakten JSON-Format\" bitten.")}
-          </p>
-          <p class="muted" style="font-size:12px;">${tx("Pflichtfelder: opponent, date (JJJJ-MM-TT), time (SS:MM), isHome (true/false). Optional: round, opponentLogoUrl, ort, referee, note.")}</p>
-          <div style="margin-bottom:6px;">
-            <button type="button" class="small secondary" id="btn-copy-format">${tx("📋 Format-Vorlage kopieren")}</button>
-            <span id="copy-format-feedback" class="muted" style="margin-left:6px;"></span>
-          </div>
-          <textarea id="bulk-matches-json" rows="8" style="font-family:monospace;font-size:12px;" placeholder="${escapeHtml(BULK_MATCH_FORMAT_EXAMPLE)}"></textarea>
-          <div id="bulk-import-error" class="error" style="display:none;"></div>
-          <div id="bulk-import-status" class="info"></div>
-          <div style="margin-top:8px;"><button class="small" id="btn-bulk-import-matches">${tx("Spiele aus JSON importieren")}</button></div>
-        </details>
-
-        <h2 style="margin-top:22px;">${tx("Neues Spiel eintragen")}</h2>
-        <div class="row">
-          <div><label>${tx("Gegner")}</label><input type="text" id="nm-opponent" placeholder="${tx("z. B. FC Münzkirchen")}"></div>
-          <div><label>${tx("Heim/Auswärts")}</label>
-            <select id="nm-is-home">
-              <option value="1">${tx("Heimspiel")}</option>
-              <option value="0">${tx("Auswärtsspiel")}</option>
-            </select>
-          </div>
-        </div>
-        <div class="row">
-          <div><label>${tx("Datum")}</label><input type="date" id="nm-date"></div>
-          <div><label>${tx("Uhrzeit")}</label><input type="time" id="nm-time"></div>
-        </div>
-        <label>${tx("Gegner-Logo (Bild-URL, optional)")}</label>
-        <input type="text" id="nm-logo" placeholder="${tx("https://…")}">
-        <div class="row">
-          <div><label>${tx("Runde (optional)")}</label><input type="text" id="nm-round" placeholder="${tx("z. B. Runde 14")}"></div>
-          <div><label>${tx("Schiedsrichter (optional)")}</label><input type="text" id="nm-referee" placeholder="${tx("wird meist erst kurzfristig bekannt")}"></div>
-        </div>
-        <label>${tx("Ort (optional)")}</label>
-        <input type="text" id="nm-ort" placeholder="${tx("z. B. Sportplatz Hauptplatz 1")}">
-        <label>${tx("Hinweis (optional)")}</label>
-        <input type="text" id="nm-note" placeholder="${tx("z. B. Meisterschaftsspiel")}">
-        <div id="nm-error" class="error"></div>
-        <div class="row" style="margin-top:12px;">
-          <button id="btn-save-next-match" style="flex:0 0 auto;">${tx("Spiel hinzufügen")}</button>
-        </div>
-      </div>
-      </div>
-
-      <div class="admin-section" data-section="spieler" ${state.adminSection === "spieler" ? "" : "hidden"}>
-      <div class="card">
-        <div class="top-bar">
-          <h2 style="margin:0;">${tx("Spieler")} (${state.players.length})</h2>
-          <button class="small secondary" id="btn-toggle-players">${state.playersListOpen ? tx("Ausblenden") : tx("Anzeigen")}</button>
-        </div>
-        ${state.playersListOpen ? `
-          <p class="muted">${tx("Passwort vergessen? Spieler hier löschen — er/sie kann sich danach mit derselben oder einer neuen E-Mail neu registrieren.")}</p>
-          <input type="text" id="players-filter" placeholder="${tx("Spieler suchen …")}" value="${escapeHtml(state.playersFilter || "")}" style="margin-bottom:10px;">
-          <div class="players-scroll">
-          ${state.players
-            .filter((p) => !state.playersFilter || p.name.toLowerCase().includes(state.playersFilter.toLowerCase()))
-            .map((p) => `
-          <div class="list-item">
-            <span>${escapeHtml(p.name)} <span class="muted">${escapeHtml(p.email)}</span> ${p.isAdmin ? tx('<span class="badge-admin">Trainer</span>') : ""}</span>
-            <span class="row" style="max-width:320px;">
-              <button class="small secondary btn-toggle-admin" data-player-id="${p.id}">${p.isAdmin ? tx("Trainer entfernen") : tx("Zu Trainer machen")}</button>
-              ${p.id !== state.me.id ? `<button class="small secondary btn-delete-player" data-player-id="${p.id}" data-player-name="${escapeHtml(p.name)}">${tx("Löschen")}</button>` : ""}
-            </span>
-          </div>`).join("")}
-          </div>
-        ` : ""}
-      </div>
-      </div>
-
-      <div class="admin-section" data-section="protokoll" ${state.adminSection === "protokoll" ? "" : "hidden"}>
-        ${renderLogSection()}
-      </div>
-
-      <div class="admin-section" data-section="optionen" ${state.adminSection === "optionen" ? "" : "hidden"}>
-      ${optSection("sicht", tx("Sichtbarkeit"), state.reasonsTrainerOnly ? tx("Gründe nur für Trainer") : tx("Gründe für alle"), `
-        <div class="setting-row">
-          <div>
-            <div class="setting-title">${tx("Gründe nur für Trainer sichtbar")}</div>
-            <div class="setting-hint">${tx("Spieler sehen bei „Vielleicht“ und „Absage“ nur ihren eigenen Grund. Namen und Zähler bleiben für alle sichtbar.")}</div>
-          </div>
-          <input type="checkbox" class="toggle" id="toggle-reasons-trainer-only" aria-label="${tx("Gründe nur für Trainer sichtbar")}" ${state.reasonsTrainerOnly ? "checked" : ""}>
-        </div>
-        <div class="setting-row">
-          <div>
-            <div class="setting-title">${tx("Spielvorschau anzeigen")}</div>
-            <div class="setting-hint">${tx("Zeigt im Trainingsplan oben das nächste Spiel.")}</div>
-          </div>
-          <input type="checkbox" class="toggle" id="toggle-match-banner" aria-label="${tx("Spielvorschau anzeigen")}" ${state.showMatchBanner ? "checked" : ""}>
-        </div>`)}
-
       ${optSection("notif", tx("Benachrichtigungen"), notifSummaryText(), renderNotifAdminCard())}
-
-      ${optSection("wort", tx("Vereinswort"), state.clubWord ? "festgelegt" : tx("nicht festgelegt"), `
-        <p class="muted">${tx("Wer sich neu registrieren möchte, muss dieses Wort eingeben. Bereits registrierte Spieler sind nicht betroffen. Leer lassen = kein Vereinswort nötig.")}</p>
-        <label>${tx("Vereinswort")}</label>
-        <input type="text" id="club-word-input" maxlength="40" autocomplete="off" value="${escapeHtml(state.clubWord)}" placeholder="${tx("z. B. Forelle")}">
-        <div style="margin-top:10px;"><button class="small" id="btn-save-club-word">${tx("Speichern")}</button></div>
-        <div id="club-word-msg" class="info"></div>
-      `)}
-
-      ${optSection("saison", tx("Saisonen"), currentSeason ? currentSeason.name : tx("keine läuft gerade"), `
-        <p class="muted">${tx("Trainings/Spiele werden automatisch anhand ihres Datums der passenden Saison zugerechnet. Die Statistik startet dadurch mit jeder neuen Saison von selbst wieder bei null.")}</p>
-        ${currentSeason
-          ? `<p style="margin-bottom:2px;">${tx("Aktuell läuft:")}</p>${renderSeasonRow(currentSeason, false)}`
-          : `<p class="muted">${tx("Gerade ist keine Saison als \"aktuell\" hinterlegt (z. B. zwischen zwei Saisonen). Statistik zeigt in dem Fall automatisch alle Trainings.")}</p>`}
-        ${otherSeasons.length > 0 ? `
-          <details style="margin:8px 0;" ${otherSeasons.some((x) => x.id === state.editingSeasonId) ? "open" : ""}>
-            <summary class="muted" style="cursor:pointer;">${otherSeasons.length === 1 ? tx("1 weitere Saison anzeigen") : tx("{n} weitere Saisonen anzeigen", { n: otherSeasons.length })}</summary>
-            ${otherSeasons.map((x) => renderSeasonRow(x, true)).join("")}
-          </details>` : ""}
-        <p class="muted" style="font-size:12px;">${tx("Tipp: Findet ein Training außerhalb des Zeitraums statt (z. B. noch im Jänner), den Zeitraum der Saison über „Bearbeiten“ anpassen — sonst zählt es in keiner Saison-Statistik.")}</p>
-        <label style="margin-top:10px;">${tx("Neue Saison anlegen")}</label>
-        <input type="text" id="season-name" placeholder="${tx("z. B. Herbstsaison 2026")}" value="${escapeHtml(suggestSeasonName())}">
-        <div class="row">
-          <div><label>${tx("Von")}</label><input type="date" id="season-start" value="${suggestSeasonRange().start}"></div>
-          <div><label>${tx("Bis")}</label><input type="date" id="season-end" value="${suggestSeasonRange().end}"></div>
-        </div>
-        <div id="season-error" class="error"></div>
-        <div style="margin-top:10px;"><button class="small" id="btn-add-season">${tx("Saison anlegen")}</button></div>
-      `)}
-      </div>
-    `;
+      ${optSection("saison", tx("Saisonen"), current ? current.name : tx("keine läuft gerade"), `
+        <p class="soft">${tx("Trainings gehören automatisch zu der Saison, in deren Zeitraum sie fallen. Mit jeder neuen Saison beginnt die Statistik wieder bei null.")}</p>
+        <div style="margin-top:10px">${state.seasons.map(seasonRow).join("")}</div>
+        <form class="stack drawer" data-form="new-season" data-keep novalidate>
+          <h3>${tx("Neue Saison")}</h3>
+          ${field("season-name", "name", tx("Name"), { value: sug.name, attrs: 'maxlength="80"' })}
+          <div class="grid2">${field("season-start", "startDate", tx("Von"), { type: "date", value: sug.start })}${field("season-end", "endDate", tx("Bis"), { type: "date", value: sug.end })}</div>
+          ${errBox}<div><button class="btn sm" id="btn-add-season">${tx("Saison anlegen")}</button></div>
+        </form>`)}
+      ${optSection("sicht", tx("Sichtbarkeit"), state.reasonsTrainerOnly ? tx("Gründe nur für Trainer") : tx("Gründe für alle"), `
+        ${switchRow("toggle-reasons-trainer-only", tx("Gründe nur für Trainer sichtbar"), tx("Spieler sehen bei „Vielleicht“ und „Absage“ nur ihren eigenen Grund. Namen und Zähler bleiben für alle sichtbar."), state.reasonsTrainerOnly)}
+        ${switchRow("toggle-match-banner", tx("Nächstes Spiel anzeigen"), tx("Zeigt das nächste Spiel auf der Startseite."), state.showMatchBanner)}`)}
+      ${optSection("wort", tx("Vereinswort"), state.clubWord ? tx("festgelegt") : tx("nicht festgelegt"), `
+        <p class="soft" style="margin-bottom:12px">${tx("Wer sich neu registriert, muss dieses Wort eingeben. So kommen keine Fremden herein, die nur den Link kennen. Leer lassen heißt: kein Wort nötig.")}</p>
+        <form class="inline-form" data-form="club-word" data-keep novalidate>${field("club-word-input", "word", tx("Vereinswort"), { value: state.clubWord, attrs: `maxlength="40" autocomplete="off" autocapitalize="off" placeholder="${tx("z. B. Forelle")}"` })}<button class="btn">${tx("Speichern")}</button></form>`)}`;
   }
 
-  function bindAdmin() {
-    bindWeekNav(render);
+  // --- Protokoll ---
 
-    const addSeasonBtn = document.getElementById("btn-add-season");
-    if (addSeasonBtn) {
-      addSeasonBtn.onclick = async () => {
-        const name = document.getElementById("season-name").value.trim();
-        const startDate = document.getElementById("season-start").value;
-        const endDate = document.getElementById("season-end").value;
-        const err = document.getElementById("season-error");
-        err.textContent = "";
-        try {
-          await api("/seasons", { method: "POST", body: { name, startDate, endDate } });
-          await loadSeasons();
-          await loadStats(); // Statistik-Standardauswahl "Aktuelle Saison" kann sich jetzt aendern
-          render();
-        } catch (e) {
-          err.textContent = e.message;
-        }
-      };
-    }
-
-    document.querySelectorAll(".btn-edit-season").forEach((btn) => {
-      btn.onclick = () => {
-        state.editingSeasonId = Number(btn.getAttribute("data-season-id"));
-        render();
-      };
+  function renderLogSection() {
+    if (state.logError) return `<section class="panel stack"><h2>${tx("Protokoll")}</h2><div class="error">${esc(state.logError)}</div><div><button type="button" class="btn sm" data-act="log-refresh">${tx("Erneut versuchen")}</button></div></section>`;
+    if (!state.logEntries) return `<section class="panel">${spinner(tx("Lade …"))}</section>`;
+    const today = todayKey(), yesterday = toISODate(addDays(localDay(today), -1));
+    const filters = [["alle", tx("Alle")], ["rsvp", tx("Rückmeldungen")], ["verwaltung", tx("Verwaltung")], ["konto", tx("Konten")]];
+    const list = state.logEntries.filter((e) => state.logFilter === "alle" || e.category === state.logFilter);
+    const shown = list.slice(0, state.logShown);
+    let html = "", lastDay = "";
+    shown.forEach((e) => {
+      const d = new Date(e.createdAt), key = dayKey(d);
+      if (key !== lastDay) { lastDay = key; html += `<h3 class="log-day">${key === today ? tx("Heute") : key === yesterday ? tx("Gestern") : esc(fmtLong(key))}</h3>`; }
+      html += `<div class="log-item log-${esc(e.category)}${e.tag ? ` log-tag-${esc(e.tag)}` : ""}"><div class="log-time">${esc(d.toLocaleTimeString(I18N.locale(), { timeZone: TZ, hour: "2-digit", minute: "2-digit", hour12: false }))}</div><div class="log-body"><b>${esc(e.actor || tx("Nicht angemeldet"))}</b>: ${esc(e.text)}</div></div>`;
     });
-    document.querySelectorAll(".btn-cancel-season").forEach((btn) => {
-      btn.onclick = () => { state.editingSeasonId = null; render(); };
-    });
-    document.querySelectorAll(".btn-save-season").forEach((btn) => {
-      btn.onclick = async () => {
-        const row = btn.closest("[data-season-edit-id]");
-        const err = row.querySelector(".se-error");
-        err.textContent = "";
-        const body = {
-          name: row.querySelector(".se-name").value.trim(),
-          startDate: row.querySelector(".se-start").value,
-          endDate: row.querySelector(".se-end").value,
-        };
-        try {
-          await api(`/seasons/${btn.getAttribute("data-season-id")}`, { method: "PUT", body });
-          state.editingSeasonId = null;
-          await loadSeasons();
-          await loadStats(); // Statistik zaehlt jetzt andere Trainings mit
-          render();
-        } catch (e) {
-          err.textContent = e.message;
-        }
-      };
-    });
+    return `
+      <section class="panel">
+        <div class="panel-head"><h2>${tx("Protokoll")}</h2><button type="button" class="btn sm ghost" id="btn-log-refresh" data-act="log-refresh">${tx("Aktualisieren")}</button></div>
+        <p class="soft small">${tx("Alles aus den letzten {days} Tagen. Ältere Einträge werden automatisch gelöscht.", { days: state.logRetentionDays })}</p>
+        <div class="quick" style="margin-top:12px">${filters.map(([k, l]) => `<button type="button" data-act="log-filter" data-filter-key="${k}" data-fk="lf-${k}" aria-pressed="${state.logFilter === k}">${l}</button>`).join("")}</div>
+        ${list.length === 0 ? `<p class="empty" style="margin-top:14px">${tx("Keine Einträge in diesem Zeitraum.")}</p>` : html}
+        ${list.length > shown.length ? `<button type="button" class="link" data-act="log-more">${tx("Mehr anzeigen ({n} weitere)", { n: list.length - shown.length })}</button>` : ""}
+      </section>`;
+  }
 
-    document.querySelectorAll(".btn-delete-season").forEach((btn) => {
-      btn.onclick = async () => {
-        if (!confirm(tx("Diese Saison wirklich löschen? Die Trainings/Spiele selbst bleiben erhalten, zählen danach aber zu keiner Saison mehr."))) return;
-        try {
-          await api(`/seasons/${btn.getAttribute("data-season-id")}`, { method: "DELETE" });
-          await loadSeasons();
-          render();
-        } catch (e) {
-          alert(e.message);
-        }
-      };
-    });
+  // ---------- Aktionen ----------
+  // Jeder Knopf traegt data-act="name", jedes Formular data-form="name"; hier steht, was dann passiert.
 
-    const togglePastMatchesBtn = document.getElementById("btn-toggle-past-matches");
-    if (togglePastMatchesBtn) {
-      togglePastMatchesBtn.onclick = () => {
-        state.showPastMatches = !state.showPastMatches;
-        render();
-      };
-    }
+  const cardId = (el) => { const c = el.closest("[data-id],[data-admin-id]"); return Number(c.dataset.id || c.dataset.adminId); };
+  const pick = (el, key) => Number(el.closest(`[data-${key}]`).dataset[key]);
+  const focusSoon = (id) => { const el = $(id); if (el) { el.focus({ preventScroll: true }); el.scrollIntoView({ block: "nearest" }); } };
 
-    const toggleMatchesListBtn = document.getElementById("btn-toggle-matches-list");
-    if (toggleMatchesListBtn) {
-      toggleMatchesListBtn.onclick = () => {
-        state.matchesListOpen = !state.matchesListOpen;
-        render();
-      };
-    }
-
-    document.querySelectorAll("[data-admin-section]").forEach((btn) => {
-      btn.onclick = async () => {
-        state.adminSection = btn.getAttribute("data-admin-section");
-        render();
-        window.scrollTo(0, 0);
-        if (state.adminSection === "protokoll") {
-          await loadLog(); // beim Oeffnen immer frisch laden
-          render();
-        }
-      };
-    });
-
-    document.querySelectorAll("[data-log-filter]").forEach((btn) => {
-      btn.onclick = () => {
-        state.logFilter = btn.getAttribute("data-log-filter");
-        state.logShown = 150;
-        render();
-      };
-    });
-    const logRefreshBtn = document.getElementById("btn-log-refresh");
-    if (logRefreshBtn) logRefreshBtn.onclick = async () => {
-      logRefreshBtn.disabled = true;
-      await loadLog();
+  const ACTIONS = {
+    go: (el) => go(el.dataset.view),
+    "retry-boot": () => boot(),
+    "auth-mode": (el) => { state.authMode = el.dataset.mode; render(); },
+    "toggle-pw": (el) => { const i = el.parentElement.querySelector("input"); i.type = i.type === "password" ? "text" : "password"; el.setAttribute("aria-label", i.type === "password" ? tx("Passwort anzeigen") : tx("Passwort verbergen")); },
+    install: async () => { const p = state.installPrompt; state.installPrompt = null; p.prompt(); await p.userChoice; render(); },
+    "hide-hint": (el) => { store.set(`hint-${el.dataset.hint}`, "0"); render(); },
+    theme: (el) => { store.set("theme", el.dataset.themeValue); applyTheme(); render(); },
+    logout: async () => {
+      await pushDetachOnLogout();
+      await post("/logout");
+      Object.assign(state, { me: null, notifCfg: null, players: [], logEntries: null, stats: null, trainings: [], authMode: "login" });
+      state.push.subscribed = false;
+      await loadPublicInfo();
       render();
-    };
-    const logMoreBtn = document.getElementById("btn-log-more");
-    if (logMoreBtn) logMoreBtn.onclick = () => {
-      state.logShown += 150;
+      window.scrollTo(0, 0);
+    },
+
+    // Startseite
+    week: (el) => {
+      closeAllOverviews(); state.adminPanel = null; state.reasonOpen = {};
+      const step = Number(el.dataset.step);
+      state.weekStart = step ? addDays(state.weekStart, 7 * step) : thisWeek();
       render();
-    };
+    },
+    vote: async (el) => {
+      const id = cardId(el), t = trainingById(id), status = el.dataset.status;
+      if (status === "zusage") {
+        if (t.myStatus === "zusage") { if (state.reasonOpen[id]) { delete state.reasonOpen[id]; render(); } return; } // angefangene Absage verwerfen
+        await submitRsvp(id, "zusage", "");
+        return;
+      }
+      if (state.reasonOpen[id] === status) return;
+      state.reasonOpen[id] = status;
+      render();
+      focusSoon(`reason-${id}-g`);
+    },
+    note: (el) => {
+      const id = cardId(el), t = trainingById(id);
+      state.reasonOpen[id] = "note";
+      render();
+      focusSoon(`reason-${id}-${t.myStatus === "zusage" ? "n" : "g"}`);
+    },
+    "quick-reason": (el) => { const i = el.closest("form").elements.reason; i.value = el.textContent; i.focus(); },
+    "cancel-reason": (el) => { delete state.reasonOpen[cardId(el)]; render(); },
+    overview: async (el) => {
+      const id = cardId(el);
+      if (state.openOverview[id]) delete state.openOverview[id];
+      else state.openOverview[id] = await api(`/trainings/${id}/overview`);
+      render();
+    },
+    fixtures: () => { state.fixturesOpen = !state.fixturesOpen; render(); },
 
-    document.querySelectorAll("details.opt-section").forEach((d) => {
-      d.addEventListener("toggle", () => { state.optOpen[d.getAttribute("data-opt")] = d.open; });
-    });
-    bindNotifAdminCard();
+    // Statistik
+    "stats-mode": (el) => { state.statsMode = el.dataset.mode; render(); },
+    "matrix-all": () => { state.matrixAll = !state.matrixAll; render(); },
+    "export-csv": exportCsv,
 
-    const saveClubWordBtn = document.getElementById("btn-save-club-word");
-    if (saveClubWordBtn) {
-      saveClubWordBtn.onclick = async () => {
-        const msg = document.getElementById("club-word-msg");
-        const word = document.getElementById("club-word-input").value.trim();
-        msg.className = "info";
-        msg.textContent = "";
-        try {
-          await api("/settings", { method: "POST", body: { clubWord: word } });
-          state.clubWord = word;
-          msg.textContent = word ? tx("Gespeichert. Neue Spieler brauchen jetzt dieses Wort.") : tx("Vereinswort entfernt. Neue Spieler können sich ohne Wort registrieren.");
-        } catch (e) {
-          msg.className = "error";
-          msg.textContent = e.message;
-        }
-      };
-    }
+    // Benachrichtigungen auf diesem Geraet
+    "push-enable": enablePush,
+    "push-disable": disablePush,
 
-    const toggleReasonsCb = document.getElementById("toggle-reasons-trainer-only");
-    if (toggleReasonsCb) {
-      toggleReasonsCb.onchange = async () => {
-        const checked = toggleReasonsCb.checked;
-        state.reasonsTrainerOnly = checked; // optimistisch sofort uebernehmen
-        try {
-          await api("/settings", { method: "POST", body: { reasonsTrainerOnly: checked } });
-          closeAllOverviews(); // geoeffnete Uebersichten wuerden sonst noch den alten Stand zeigen
-        } catch (e) {
-          state.reasonsTrainerOnly = !checked; // bei Fehler zurueckdrehen
-          alert(e.message);
-        }
+    // Verwaltung
+    "admin-section": async (el) => {
+      state.adminSection = el.dataset.section;
+      state.adminForm = null; state.adminPanel = null;
+      render();
+      window.scrollTo(0, 0);
+      if (state.adminSection === "protokoll") { await loadLog(); if (state.view === "admin") render(); } // immer frisch
+    },
+    "admin-form": (el) => { const k = el.dataset.formKind; state.adminForm = state.adminForm === k ? null : k; render(); },
+    "admin-panel": async (el) => {
+      const id = cardId(el), kind = el.dataset.kind, p = state.adminPanel;
+      state.rsvpPlayer = null; state.rsvpPending = null; state.rsvpFilter = "";
+      if (p && p.id === id && p.kind === kind) { state.adminPanel = null; render(); return; }
+      state.adminPanel = { id, kind };
+      delete state.openOverview[id];
+      render();
+      if (kind === "rsvp") {
+        try { state.openOverview[id] = await api(`/trainings/${id}/overview`); } catch (e) { state.adminPanel = null; render(); throw e; }
         render();
-      };
+      }
+    },
+    "close-panel": () => { state.adminPanel = null; render(); },
+    "rsvp-player": (el) => { const pid = pick(el, "player"); state.rsvpPlayer = state.rsvpPlayer === pid ? null : pid; state.rsvpPending = null; render(); },
+    "rsvp-set": async (el) => {
+      const id = cardId(el), pid = pick(el, "player"), status = el.dataset.status;
+      if (status === "vielleicht" || status === "absage") { state.rsvpPending = status; render(); focusSoon(`rsvp-reason-${pid}`); return; }
+      await setPlayerRsvp(id, pid, status, "");
+    },
+    "remove-guest": async (el) => { await api(`/trainings/${cardId(el)}/guests/${el.dataset.guest}`, { method: "DELETE" }); await loadTrainings(); render(); },
+    reinstate: async (el) => { await post(`/trainings/${cardId(el)}/cancel`, { cancelled: false }); await loadTrainings(); state.stats = null; render(); toast(tx("Training findet wieder statt")); },
+    "delete-training": async (el) => {
+      const t = trainingById(cardId(el));
+      const n = t.zusageCount + t.vielleichtCount + t.absageCount;
+      const ok = await ask({
+        title: tx("Training löschen?"), yes: tx("Training löschen"), danger: true,
+        bodyHtml: `<p>${esc(fmtLong(t.date))}, ${uhr(esc(t.time))}</p><p class="soft" style="margin-top:8px">${n ? tx("{n} Rückmeldungen gehen dabei verloren.", { n }) + " " : ""}${t.cancelled ? "" : tx("Fällt das Training nur aus, nimm besser „Absagen“: dann sehen es alle.")}</p>`,
+      });
+      if (!ok) return;
+      await api(`/trainings/${t.id}`, { method: "DELETE" });
+      await loadTrainings(); render(); toast(tx("Training gelöscht"));
+    },
+
+    "edit-match": (el) => { state.editingMatchId = pick(el, "match"); render(); },
+    "cancel-edit-match": () => { state.editingMatchId = null; render(); },
+    "all-matches": () => { state.allMatches = !state.allMatches; render(); },
+    "past-matches": () => { state.showPastMatches = !state.showPastMatches; render(); },
+    "delete-match": async (el) => {
+      const m = state.matches.find((x) => x.id === pick(el, "match"));
+      if (!(await ask({ title: tx("Spiel löschen?"), yes: tx("Spiel löschen"), danger: true, bodyHtml: `<p>${esc(m.opponent)}, ${esc(fmtLong(m.date))}</p>` }))) return;
+      await api(`/matches/${m.id}`, { method: "DELETE" });
+      await loadMatches(); render(); toast(tx("Spiel gelöscht"));
+    },
+    "copy-format": async (el) => { await copyText(BULK_MATCH_FORMAT_EXAMPLE); el.textContent = tx("Kopiert ✓"); setTimeout(() => { el.textContent = tx("Vorlage kopieren"); }, 2500); },
+
+    "open-player": (el) => { const id = pick(el, "player"); state.playerOpen = state.playerOpen === id ? null : id; render(); },
+    "toggle-admin": async (el) => {
+      const p = state.players.find((x) => x.id === pick(el, "player")), self = p.id === state.me.id;
+      const ok = await ask(p.isAdmin
+        ? { title: tx("Trainer-Rechte entziehen?"), yes: tx("Rechte entziehen"), danger: true, bodyHtml: `<p>${self ? tx("Du kannst danach nichts mehr verwalten.") : tx("{name} kann danach nichts mehr verwalten.", { name: esc(p.name) })}</p>` }
+        : { title: tx("Zum Trainer machen?"), yes: tx("Zum Trainer machen"), bodyHtml: `<p>${tx("{name} kann dann Trainings und Spieler verwalten und alle Einstellungen ändern.", { name: esc(p.name) })}</p>` });
+      if (!ok) return;
+      const r = await post(`/players/${p.id}/admin`);
+      if (self && !r.isAdmin) { state.me.isAdmin = false; go("home"); return; }
+      await loadPlayers(); render();
+    },
+    "reset-password": async (el) => {
+      const p = state.players.find((x) => x.id === pick(el, "player"));
+      if (!(await ask({ title: tx("Neues Passwort für {name}?", { name: p.name }), yes: tx("Passwort erzeugen"), bodyHtml: `<p>${tx("Das bisherige Passwort gilt dann nicht mehr. Alle Rückmeldungen und die Statistik bleiben erhalten.")}</p>` }))) return;
+      const r = await post(`/players/${p.id}/reset-password`);
+      const copy = await ask({
+        title: tx("Neues Passwort für {name}", { name: p.name }), yes: tx("Passwort kopieren"), no: tx("Schließen"),
+        bodyHtml: `<p>${tx("Schick es {name} zum Anmelden. Es wird nur jetzt angezeigt.", { name: esc(p.name) })}</p><code class="secret">${esc(r.password)}</code><p class="soft small">${tx("Anmeldung mit {email}. Danach fordert die App auf, ein eigenes Passwort festzulegen.", { email: esc(r.email) })}</p>`,
+      });
+      if (copy) { await copyText(r.password); toast(tx("Passwort kopiert")); }
+    },
+    "delete-player": async (el) => {
+      const p = state.players.find((x) => x.id === pick(el, "player"));
+      const ok = await ask({ title: tx("{name} löschen?", { name: p.name }), yes: tx("Spieler löschen"), danger: true, bodyHtml: `<p>${tx("Konto und alle bisherigen Rückmeldungen gehen verloren. Bei einem vergessenen Passwort reicht „Neues Passwort vergeben“.")}</p>` });
+      if (!ok) return;
+      await api(`/players/${p.id}`, { method: "DELETE" });
+      state.playerOpen = null;
+      await Promise.all([loadPlayers(), loadTrainings()]); render(); toast(tx("Spieler gelöscht"));
+    },
+
+    "edit-season": (el) => { state.editingSeasonId = pick(el, "season"); render(); },
+    "cancel-season": () => { state.editingSeasonId = null; render(); },
+    "delete-season": async (el) => {
+      const s = state.seasons.find((x) => x.id === pick(el, "season"));
+      if (!(await ask({ title: tx("{name} löschen?", { name: s.name }), yes: tx("Saison löschen"), danger: true, bodyHtml: `<p>${tx("Trainings und Spiele bleiben erhalten, zählen danach aber zu keiner Saison mehr.")}</p>` }))) return;
+      await api(`/seasons/${s.id}`, { method: "DELETE" });
+      if (String(state.statsSeasonId) === String(s.id)) state.statsSeasonId = "current";
+      await loadSeasons(); render(); toast(tx("Saison gelöscht"));
+    },
+
+    "log-refresh": async () => { await loadLog(); render(); },
+    "log-filter": (el) => { state.logFilter = el.dataset.filterKey; state.logShown = 150; render(); },
+    "log-more": () => { state.logShown += 150; render(); },
+  };
+
+  async function copyText(text) {
+    try { await navigator.clipboard.writeText(text); }
+    catch (e) { throw new Error(tx("Kopieren nicht möglich. Bitte den Text von Hand markieren.")); }
+  }
+
+  async function setPlayerRsvp(id, playerId, status, reason) {
+    const counts = status === "offen"
+      ? await api(`/trainings/${id}/rsvp-for/${playerId}`, { method: "DELETE" })
+      : await post(`/trainings/${id}/rsvp-for/${playerId}`, { status, reason });
+    const t = trainingById(id);
+    if (t) {
+      t.zusageCount = counts.zusageCount; t.vielleichtCount = counts.vielleichtCount; t.absageCount = counts.absageCount;
+      if (playerId === state.me.id) { t.myStatus = status === "offen" ? null : status; t.myReason = reason || null; } // eigene Anzeige mitziehen
     }
+    state.rsvpPlayer = null; state.rsvpPending = null;
+    state.openOverview[id] = await api(`/trainings/${id}/overview`);
+    render();
+  }
 
-    const toggleBannerCb = document.getElementById("toggle-match-banner");
-    if (toggleBannerCb) {
-      toggleBannerCb.onchange = async () => {
-        const checked = toggleBannerCb.checked;
-        state.showMatchBanner = checked; // optimistisch sofort uebernehmen
-        try {
-          await api("/settings", { method: "POST", body: { showMatchBanner: checked } });
-        } catch (e) {
-          state.showMatchBanner = !checked; // bei Fehler zurueckdrehen
-          alert(e.message);
-        }
-        render();
-      };
-    }
+  const need = (ok, text) => { if (!ok) throw new Error(text); };
 
-    const togglePlayersBtn = document.getElementById("btn-toggle-players");
-    if (togglePlayersBtn) {
-      togglePlayersBtn.onclick = () => {
-        state.playersListOpen = !state.playersListOpen;
-        render();
-      };
-    }
+  // Rueckgabewert = Bestaetigungstext; Fehler erscheinen direkt im Formular
+  const FORMS = {
+    login: async (f) => { await afterLogin((await post("/login", { email: val(f, "email"), password: f.elements.password.value })).player); },
+    register: async (f) => {
+      await afterLogin((await post("/register", { name: val(f, "name"), email: val(f, "email"), password: f.elements.password.value, clubWord: val(f, "clubWord") })).player);
+    },
+    reason: async (f) => {
+      const id = cardId(f), open = state.reasonOpen[id], t = trainingById(id);
+      const status = open === "note" ? t.myStatus : open;
+      const reason = val(f, "reason");
+      need(status === "zusage" || reason, tx("Bitte einen Grund angeben."));
+      await submitRsvp(id, status, reason);
+    },
+    "my-name": async (f) => { const r = await post("/me/name", { name: val(f, "name") }); state.me.name = r.name; f.reset(); render(); return tx("Name gespeichert"); },
+    "my-password": async (f) => {
+      await post("/me/password", { current: f.elements.current.value, next: f.elements.next.value });
+      state.me.mustChangePassword = false; f.reset(); render();
+      return tx("Passwort geändert");
+    },
 
-    const playersFilterInput = document.getElementById("players-filter");
-    if (playersFilterInput) {
-      playersFilterInput.oninput = () => {
-        state.playersFilter = playersFilterInput.value;
-        render();
-        // Fokus geht beim Neu-Rendern verloren - direkt danach wiederherstellen
-        const el = document.getElementById("players-filter");
-        if (el) { el.focus(); el.selectionStart = el.selectionEnd = el.value.length; }
-      };
-    }
-
-    // Generischer JSON-Import fuer mehrere Spiele auf einmal - funktioniert fuer jede Saison,
-    // nicht auf eine bestimmte fest einprogrammiert. Das JSON kann z. B. von einer KI anhand
-    // eines Spielplans erzeugt werden (Format siehe Platzhaltertext im Textfeld).
-    const copyFormatBtn = document.getElementById("btn-copy-format");
-    if (copyFormatBtn) {
-      copyFormatBtn.onclick = async () => {
-        const feedback = document.getElementById("copy-format-feedback");
-        try {
-          await navigator.clipboard.writeText(BULK_MATCH_FORMAT_EXAMPLE);
-          feedback.textContent = tx("✓ In Zwischenablage kopiert!");
-        } catch (e) {
-          feedback.textContent = tx("Kopieren nicht möglich - Text im Feld bitte manuell markieren.");
-        }
-        setTimeout(() => { feedback.textContent = ""; }, 3000);
-      };
-    }
-
-    const bulkImportBtn = document.getElementById("btn-bulk-import-matches");
-    if (bulkImportBtn) {
-      bulkImportBtn.onclick = async () => {
-        const textarea = document.getElementById("bulk-matches-json");
-        const err = document.getElementById("bulk-import-error");
-        const status = document.getElementById("bulk-import-status");
-        err.style.display = "none";
-        status.textContent = "";
-
-        let data;
-        try {
-          data = JSON.parse(textarea.value.trim());
-        } catch (e) {
-          err.textContent = tx("Das ist kein gültiges JSON. Bitte das Format genau prüfen (z. B. mit einem Online-JSON-Validator).");
-          err.style.display = "block";
-          return;
-        }
-        if (!Array.isArray(data)) {
-          err.textContent = tx('Das JSON muss eine Liste sein, also in eckigen Klammern: [ {...}, {...} ]');
-          err.style.display = "block";
-          return;
-        }
-        if (data.length === 0) {
-          err.textContent = tx("Die Liste ist leer.");
-          err.style.display = "block";
-          return;
-        }
-        if (data.length > 100) {
-          err.textContent = tx("Zu viele Einträge ({n}) auf einmal - bitte in Blöcken von max. 100 importieren.", { n: data.length });
-          err.style.display = "block";
-          return;
-        }
-
-        bulkImportBtn.disabled = true;
-        status.textContent = tx("Importiere {n} Spiele …", { n: data.length });
-
-        let created = 0, skipped = 0, invalid = 0;
-        for (const item of data) {
-          const valid = item && typeof item === "object" && item.opponent && item.date && item.time && typeof item.isHome !== "undefined";
-          if (!valid) { invalid++; continue; }
-          try {
-            const res = await api("/matches", {
-              method: "POST",
-              body: {
-                opponent: item.opponent,
-                date: item.date,
-                time: item.time,
-                isHome: !!item.isHome,
-                round: item.round || "",
-                opponentLogoUrl: item.opponentLogoUrl || "",
-                ort: item.ort || "",
-                referee: item.referee || "",
-                note: item.note || "",
-              },
-              headers: { "X-Log-Batch": "1" },
-            });
-            if (res.inserted) created++; else skipped++;
-          } catch (e) {
-            invalid++;
-          }
-        }
-
-        if (created > 0) {
-          try {
-            await api("/log/batch", { method: "POST", body: { kind: "match-import", count: created, skipped, invalid } });
-          } catch (e) { /* Protokoll ist nur Zusatz */ }
-        }
-        status.textContent = tx("Fertig: {created} Spiele hinzugefügt", { created }) + (skipped > 0 ? tx(", {n} bereits vorhanden übersprungen", { n: skipped }) : "") + (invalid > 0 ? tx(", {n} Einträge waren unvollständig/ungültig", { n: invalid }) : "") + ".";
-        bulkImportBtn.disabled = false;
-        await loadMatches();
-        render();
-      };
-    }
-
-    document.querySelectorAll(".btn-delete-match").forEach((btn) => {
-      btn.onclick = async () => {
-        const matchId = btn.getAttribute("data-match-id");
-        if (!confirm(tx("Dieses Spiel wirklich löschen?"))) return;
-        try {
-          await api(`/matches/${matchId}`, { method: "DELETE" });
-          await loadMatches();
-          render();
-        } catch (e) {
-          alert(e.message);
-        }
-      };
-    });
-
-    document.querySelectorAll(".btn-edit-match").forEach((btn) => {
-      btn.onclick = () => {
-        state.editingMatchId = Number(btn.getAttribute("data-match-id"));
-        render();
-      };
-    });
-
-    document.querySelectorAll(".btn-cancel-edit-match").forEach((btn) => {
-      btn.onclick = () => {
-        state.editingMatchId = null;
-        render();
-      };
-    });
-
-    document.querySelectorAll(".btn-save-match").forEach((btn) => {
-      btn.onclick = async () => {
-        const card = btn.closest("[data-match-edit-id]");
-        const id = card.getAttribute("data-match-edit-id");
-        const opponent = card.querySelector(".em-opponent").value.trim();
-        const isHome = card.querySelector(".em-is-home").value === "1";
-        const date = card.querySelector(".em-date").value;
-        const time = card.querySelector(".em-time").value;
-        const opponentLogoUrl = card.querySelector(".em-logo").value.trim();
-        const round = card.querySelector(".em-round").value.trim();
-        const referee = card.querySelector(".em-referee").value.trim();
-        const ort = card.querySelector(".em-ort").value.trim();
-        const note = card.querySelector(".em-note").value.trim();
-        const err = card.querySelector(".em-error");
-        err.style.display = "none";
-        if (!opponent || !date || !time) {
-          err.textContent = tx("Bitte Gegner, Datum und Uhrzeit angeben.");
-          err.style.display = "block";
-          return;
-        }
-        try {
-          await api(`/matches/${id}`, { method: "PUT", body: { opponent, isHome, date, time, opponentLogoUrl, round, referee, ort, note } });
-          state.editingMatchId = null;
-          await loadMatches();
-          render();
-        } catch (e) {
-          err.textContent = e.message;
-          err.style.display = "block";
-        }
-      };
-    });
-
-    const saveNmBtn = document.getElementById("btn-save-next-match");
-    if (saveNmBtn) {
-      saveNmBtn.onclick = async () => {
-        const opponent = document.getElementById("nm-opponent").value.trim();
-        const isHome = document.getElementById("nm-is-home").value === "1";
-        const date = document.getElementById("nm-date").value;
-        const time = document.getElementById("nm-time").value;
-        const opponentLogoUrl = document.getElementById("nm-logo").value.trim();
-        const round = document.getElementById("nm-round").value.trim();
-        const referee = document.getElementById("nm-referee").value.trim();
-        const ort = document.getElementById("nm-ort").value.trim();
-        const note = document.getElementById("nm-note").value.trim();
-        const err = document.getElementById("nm-error");
-        err.textContent = "";
-        try {
-          await api("/matches", { method: "POST", body: { opponent, isHome, date, time, opponentLogoUrl, round, referee, ort, note } });
-          await loadMatches();
-          render();
-        } catch (e) {
-          err.textContent = e.message;
-        }
-      };
-    }
-
-    document.getElementById("btn-create-series").onclick = async () => {
-      const weekdayIds = [
-        ["series-so", 0], ["series-mo", 1], ["series-di", 2], ["series-mi", 3],
-        ["series-do", 4], ["series-fr", 5], ["series-sa", 6],
-      ];
-      const selectedDays = weekdayIds
-        .filter(([id]) => document.getElementById(id).checked)
-        .map(([, dayNum]) => dayNum);
-
-      const time = document.getElementById("series-time").value;
-      const ort = document.getElementById("series-ort").value.trim();
-      const note = document.getElementById("series-note").value.trim();
-      const startVal = document.getElementById("series-start").value;
-      const endVal = document.getElementById("series-end").value;
-      const err = document.getElementById("series-error");
-      const status = document.getElementById("series-status");
-      err.textContent = "";
-      status.textContent = "";
-
-      if (selectedDays.length === 0) { err.textContent = tx("Bitte mindestens einen Wochentag auswählen."); return; }
-      if (!time || !ort || !startVal || !endVal) { err.textContent = tx("Bitte Uhrzeit, Ort sowie Start- und Enddatum angeben."); return; }
-      const start = new Date(`${startVal}T00:00:00`);
-      const end = new Date(`${endVal}T00:00:00`);
-      if (end < start) { err.textContent = tx("Das Enddatum darf nicht vor dem Startdatum liegen."); return; }
-
+    "new-training": async (f) => {
+      const r = await post("/trainings", trainingBody(f));
+      need(r.inserted, tx("An diesem Tag gibt es um diese Uhrzeit schon ein Training."));
+      state.weekStart = startOfWeek(localDay(val(f, "date")));
+      f.reset(); state.adminForm = null;
+      await loadTrainings(); render();
+      return tx("Training angelegt");
+    },
+    series: async (f) => {
+      const days = [...f.querySelectorAll("[name=day]:checked")].map((c) => Number(c.value));
+      const start = val(f, "start"), end = val(f, "end"), time = val(f, "time"), ort = val(f, "ort");
+      need(days.length, tx("Bitte mindestens einen Wochentag auswählen."));
+      need(start && end && time && ort, tx("Bitte Uhrzeit, Ort sowie Start- und Enddatum angeben."));
+      need(end >= start, tx("Das Enddatum darf nicht vor dem Startdatum liegen."));
       const dates = [];
-      for (let d = new Date(start); d <= end; d = addDays(d, 1)) {
-        if (selectedDays.includes(d.getDay())) dates.push(toISODate(d));
-      }
-      if (dates.length === 0) { err.textContent = tx("Im gewählten Zeitraum liegt kein passender Wochentag."); return; }
-      if (dates.length > 150) { err.textContent = tx("Das wären {n} Termine — bitte den Zeitraum eingrenzen (max. 150 auf einmal).", { n: dates.length }); return; }
+      for (let d = localDay(start); toISODate(d) <= end && dates.length <= 400; d = addDays(d, 1)) if (days.includes(d.getDay())) dates.push(toISODate(d));
+      need(dates.length, tx("Im gewählten Zeitraum liegt kein passender Wochentag."));
+      need(dates.length <= 150, tx("Das sind zu viele Termine auf einmal (höchstens 150). Bitte den Zeitraum verkürzen."));
+      const r = await post("/trainings/series", { dates, time, ort, note: val(f, "note") });
+      f.reset(); state.adminForm = null;
+      state.weekStart = startOfWeek(localDay(dates[0]));
+      await loadTrainings(); render();
+      return tx("{n} Trainings angelegt", { n: r.created }) + (r.skipped ? tx(", {n} gab es schon", { n: r.skipped }) : "");
+    },
+    "edit-training": async (f) => {
+      const id = cardId(f), body = trainingBody(f);
+      await api(`/trainings/${id}`, { method: "PUT", body });
+      state.adminPanel = null; state.weekStart = startOfWeek(localDay(body.date));
+      f.reset(); await loadTrainings(); render();
+      return tx("Training gespeichert");
+    },
+    "cancel-training": async (f) => {
+      await post(`/trainings/${cardId(f)}/cancel`, { cancelled: true, reason: val(f, "reason") });
+      state.adminPanel = null; f.reset(); await loadTrainings(); render();
+      return tx("Training abgesagt");
+    },
+    "add-guest": async (f) => {
+      const id = cardId(f);
+      await post(`/trainings/${id}/guests`, { name: val(f, "name") });
+      f.reset(); await loadTrainings(); render(); focusSoon(`guest-${id}`);
+    },
+    "rsvp-reason": async (f) => {
+      const reason = val(f, "reason");
+      need(reason, tx("Bitte einen Grund angeben."));
+      const status = state.rsvpPending, id = cardId(f), pid = pick(f, "player");
+      f.reset(); await setPlayerRsvp(id, pid, status, reason);
+    },
 
-      const btn = document.getElementById("btn-create-series");
-      btn.disabled = true;
-      status.textContent = tx("Lege {n} Termine an …", { n: dates.length });
-
-      let created = 0, skipped = 0;
-      for (const date of dates) {
-        try {
-          const res = await api("/trainings", { method: "POST", body: { date, time, ort, note }, headers: { "X-Log-Batch": "1" } });
-          if (res.inserted) created++; else skipped++;
-        } catch (e) {
-          // einzelner Termin fehlgeschlagen - einfach mit den restlichen weitermachen
-        }
-      }
-      if (created > 0) {
-        try {
-          await api("/log/batch", { method: "POST", body: { kind: "series", count: created, skipped, from: dates[0], to: dates[dates.length - 1], time, ort } });
-        } catch (e) { /* Protokoll ist nur Zusatz - ein Fehler hier stoert nicht */ }
-      }
-      status.textContent = tx("Fertig: {created} Trainings angelegt", { created }) + (skipped > 0 ? tx(", {n} bereits vorhanden übersprungen", { n: skipped }) : "") + ".";
-      btn.disabled = false;
-      state.weekStart = startOfWeek(start);
-      await loadTrainings();
-      render();
-    };
-
-    document.getElementById("btn-add-training").onclick = async () => {
-      const date = document.getElementById("new-date").value;
-      const time = document.getElementById("new-time").value;
-      const ort = document.getElementById("new-ort").value.trim();
-      const note = document.getElementById("new-note").value.trim();
-      const err = document.getElementById("new-error");
-      err.textContent = "";
-      try {
-        await api("/trainings", { method: "POST", body: { date, time, ort, note } });
-        if (date) state.weekStart = startOfWeek(new Date(`${date}T00:00:00`));
-        await loadTrainings();
+    "new-match": async (f) => {
+      const r = await post("/matches", matchBody(f));
+      need(r.inserted, tx("Dieses Spiel ist schon eingetragen."));
+      f.reset(); state.adminForm = null; await loadMatches(); render();
+      return tx("Spiel angelegt");
+    },
+    "edit-match": async (f) => {
+      await api(`/matches/${f.dataset.match}`, { method: "PUT", body: matchBody(f) });
+      f.reset(); state.editingMatchId = null; await loadMatches(); render();
+      return tx("Spiel gespeichert");
+    },
+    "import-matches": async (f) => {
+      let data;
+      // KI-Antworten stehen oft in einem ```json-Block - den Rahmen ignorieren
+      const raw = val(f, "json").replace(/^```\w*\s*|\s*```$/g, "");
+      try { data = JSON.parse(raw); } catch (e) { throw new Error(tx("Das ist keine gültige Liste. Bitte die ganze Antwort von [ bis ] einfügen.")); }
+      need(Array.isArray(data), tx("Es muss eine Liste in eckigen Klammern sein: [ … ]"));
+      const r = await post("/matches/import", { matches: data });
+      await loadMatches();
+      const done = tx("{n} Spiele importiert", { n: r.created }) + (r.skipped ? tx(", {n} gab es schon", { n: r.skipped }) : "");
+      if (r.invalid.length) {
         render();
-      } catch (e) {
-        err.textContent = e.message;
+        throw new Error(`${done}. ${tx("Nicht übernommen:")} ${r.invalid.map((x) => tx("Eintrag {nr} (prüfen: {fields})", { nr: x.nr, fields: x.fields.join(", ") })).join("; ")}`);
       }
-    };
+      f.reset(); state.adminForm = null; render();
+      return done;
+    },
 
-    document.querySelectorAll(".btn-delete-training").forEach((btn) => {
-      btn.onclick = async () => {
-        const card = btn.closest("[data-admin-id]");
-        const id = card.getAttribute("data-admin-id");
-        if (!confirm(tx("Dieses Training wirklich löschen?"))) return;
-        try {
-          await api(`/trainings/${id}`, { method: "DELETE" });
-          await loadTrainings();
-          render();
-        } catch (e) {
-          alert(e.message);
-        }
-      };
-    });
+    "new-season": async (f) => { await post("/seasons", seasonBody(f)); f.reset(); await loadSeasons(); render(); return tx("Saison angelegt"); },
+    "edit-season": async (f) => {
+      await api(`/seasons/${f.dataset.season}`, { method: "PUT", body: seasonBody(f) });
+      f.reset(); state.editingSeasonId = null; await loadSeasons(); render();
+      return tx("Saison gespeichert");
+    },
+    "club-word": async (f) => {
+      const word = val(f, "word");
+      await post("/settings", { clubWord: word });
+      state.clubWord = word; f.reset(); render();
+      return word ? tx("Vereinswort gespeichert") : tx("Vereinswort entfernt");
+    },
+  };
+  const trainingBody = (f) => ({ date: val(f, "date"), time: val(f, "time"), ort: val(f, "ort"), note: val(f, "note") });
+  const seasonBody = (f) => ({ name: val(f, "name"), startDate: val(f, "startDate"), endDate: val(f, "endDate") });
+  const matchBody = (f) => ({ opponent: val(f, "opponent"), date: val(f, "date"), time: val(f, "time"), isHome: val(f, "isHome") === "1", round: val(f, "round"), referee: val(f, "referee"), ort: val(f, "ort"), note: val(f, "note"), opponentLogoUrl: val(f, "opponentLogoUrl") });
 
-    document.querySelectorAll(".btn-edit-training").forEach((btn) => {
-      btn.onclick = () => {
-        const card = btn.closest("[data-admin-id]");
-        state.editingTrainingId = Number(card.getAttribute("data-admin-id"));
-        render();
-      };
-    });
-
-    document.querySelectorAll(".btn-cancel-edit-training").forEach((btn) => {
-      btn.onclick = () => {
-        state.editingTrainingId = null;
-        render();
-      };
-    });
-
-    document.querySelectorAll(".btn-save-training").forEach((btn) => {
-      btn.onclick = async () => {
-        const card = btn.closest("[data-admin-id]");
-        const id = card.getAttribute("data-admin-id");
-        const date = card.querySelector(".edit-date").value;
-        const time = card.querySelector(".edit-time").value;
-        const ort = card.querySelector(".edit-ort").value.trim();
-        const note = card.querySelector(".edit-note").value.trim();
-        const err = card.querySelector(".edit-error");
-        err.style.display = "none";
-        if (!date || !time || !ort) {
-          err.textContent = tx("Bitte Datum, Uhrzeit und Ort angeben.");
-          err.style.display = "block";
-          return;
-        }
-        try {
-          await api(`/trainings/${id}`, { method: "PUT", body: { date, time, ort, note } });
-          state.editingTrainingId = null;
-          delete state.openOverview[id]; // Termin/Ort geaendert - eine offene Uebersicht muss frisch geladen werden
-          await loadTrainings();
-          render();
-        } catch (e) {
-          err.textContent = e.message;
-          err.style.display = "block";
-        }
-      };
-    });
-
-    document.querySelectorAll(".btn-add-guest").forEach((btn) => {
-      btn.onclick = async () => {
-        const card = btn.closest("[data-admin-id]");
-        const id = card.getAttribute("data-admin-id");
-        const input = card.querySelector(".guest-name-input");
-        const err = card.querySelector(".guest-error");
-        const name = input.value.trim();
-        err.style.display = "none";
-        if (!name) {
-          err.textContent = tx("Bitte einen Namen angeben.");
-          err.style.display = "block";
-          return;
-        }
-        try {
-          await api(`/trainings/${id}/guests`, { method: "POST", body: { name } });
-          delete state.openOverview[id]; // neuer Gast - eine offene Uebersicht muss ihn mit anzeigen
-          await loadTrainings();
-          render();
-        } catch (e) {
-          err.textContent = e.message;
-          err.style.display = "block";
-        }
-      };
-    });
-
-    document.querySelectorAll(".guest-remove").forEach((a) => {
-      a.onclick = async (ev) => {
-        ev.preventDefault();
-        const guestId = a.getAttribute("data-guest-id");
-        const card = a.closest("[data-admin-id]");
-        const id = card.getAttribute("data-admin-id");
-        try {
-          await api(`/trainings/${id}/guests/${guestId}`, { method: "DELETE" });
-          delete state.openOverview[id]; // Gast entfernt - eine offene Uebersicht darf ihn nicht mehr zeigen
-          await loadTrainings();
-          render();
-        } catch (e) {
-          alert(e.message);
-        }
-      };
-    });
-
-    document.querySelectorAll(".admin-rsvp-buttons button").forEach((btn) => {
-      btn.onclick = async () => {
-        const card = btn.closest("[data-admin-id]");
-        const id = card.getAttribute("data-admin-id");
-        const select = card.querySelector(".admin-rsvp-player");
-        const reasonBox = card.querySelector(".admin-rsvp-reason-box");
-        const errBox = card.querySelector(".admin-rsvp-error");
-        const statusEl = card.querySelector(".admin-rsvp-status");
-        errBox.style.display = "none";
-        statusEl.textContent = "";
-        const playerId = select.value;
-        if (!playerId) {
-          errBox.textContent = tx("Bitte zuerst einen Spieler auswählen.");
-          errBox.style.display = "block";
-          return;
-        }
-        const status = btn.getAttribute("data-status");
-        if (status === "zusage") {
-          try {
-            const result = await api(`/trainings/${id}/rsvp-for/${playerId}`, { method: "POST", body: { status: "zusage", reason: "" } });
-            state.adminRsvpFeedback[id] = tx("Gespeichert: {player} → Zusage.", { player: select.options[select.selectedIndex].text });
-            applyAdminRsvpResult(id, playerId, "zusage", "", result);
-            render();
-          } catch (e) {
-            errBox.textContent = e.message;
-            errBox.style.display = "block";
-          }
-          return;
-        }
-        reasonBox.style.display = "block";
-        reasonBox.dataset.pending = status;
-        card.querySelector(".admin-rsvp-reason-input").focus();
-      };
-    });
-
-    document.querySelectorAll(".admin-rsvp-save").forEach((btn) => {
-      btn.onclick = async () => {
-        const card = btn.closest("[data-admin-id]");
-        const id = card.getAttribute("data-admin-id");
-        const select = card.querySelector(".admin-rsvp-player");
-        const reasonBox = card.querySelector(".admin-rsvp-reason-box");
-        const reasonInput = card.querySelector(".admin-rsvp-reason-input");
-        const reasonError = card.querySelector(".admin-rsvp-reason-error");
-        const errBox = card.querySelector(".admin-rsvp-error");
-        const playerId = select.value;
-        const pending = reasonBox.dataset.pending;
-        const text = reasonInput.value.trim();
-        errBox.style.display = "none";
-        if (!text) {
-          reasonError.style.display = "block";
-          return;
-        }
-        reasonError.style.display = "none";
-        try {
-          const playerLabel = select.options[select.selectedIndex].text;
-          const result = await api(`/trainings/${id}/rsvp-for/${playerId}`, { method: "POST", body: { status: pending, reason: text } });
-          state.adminRsvpFeedback[id] = tx("Gespeichert: {player} → {status}.", { player: playerLabel, status: statusLabel(pending) });
-          applyAdminRsvpResult(id, playerId, pending, text, result);
-          render();
-        } catch (e) {
-          errBox.textContent = e.message;
-          errBox.style.display = "block";
-        }
-      };
-    });
-
-    document.querySelectorAll(".btn-toggle-admin").forEach((btn) => {
-      btn.onclick = async () => {
-        const playerId = btn.getAttribute("data-player-id");
-        try {
-          await api(`/players/${playerId}/admin`, { method: "POST" });
-          await loadPlayers();
-          render();
-        } catch (e) {
-          alert(e.message);
-        }
-      };
-    });
-
-    document.querySelectorAll(".btn-delete-player").forEach((btn) => {
-      btn.onclick = async () => {
-        const playerId = btn.getAttribute("data-player-id");
-        const name = btn.getAttribute("data-player-name");
-        if (!confirm(tx("{name} wirklich löschen? Alle bisherigen Zu-/Absagen dieser Person gehen dabei verloren.", { name }))) return;
-        try {
-          await api(`/players/${playerId}`, { method: "DELETE" });
-          await loadPlayers();
-          await loadTrainings();
-          render();
-        } catch (e) {
-          alert(e.message);
-        }
-      };
-    });
+  // Schalter mit sofortigem Speichern; bei einem Fehler springt der Schalter zurueck
+  async function saveSwitch(cb, apply, send) {
+    const on = cb.checked;
+    apply(on);
+    try { await send(on); } catch (e) { apply(!on); cb.checked = !on; toast(e.message, true); }
   }
 
-  // ---------- Info-Popup (statisches UI-Element, unabhaengig vom Login-Status nutzbar) ----------
-
-  function bindInfoOverlay() {
-    const overlay = document.getElementById("info-overlay");
-    const openBtn = document.getElementById("btn-info");
-    const closeBtn = document.getElementById("btn-info-close");
-    const desc = document.getElementById("info-club-description");
-    if (desc) desc.textContent = tx("Trainingsanmeldung (Zusage/Vielleicht/Absage), Spielplan und Teilnahme-Statistik für den {club}.", { club: CLUB_NAME });
-    if (!overlay || !openBtn || !closeBtn) return;
-    openBtn.onclick = () => { overlay.style.display = "flex"; };
-    closeBtn.onclick = () => { overlay.style.display = "none"; };
-    overlay.onclick = (ev) => { if (ev.target === overlay) overlay.style.display = "none"; };
+  function bindApp() {
+    const app = $("app");
+    app.addEventListener("click", async (ev) => {
+      const el = ev.target.closest("[data-act]");
+      if (!el || el.disabled || !app.contains(el)) return;
+      ev.preventDefault();
+      el.disabled = true; // Doppeltippen loest nichts zweimal aus
+      try { await ACTIONS[el.dataset.act](el); }
+      catch (e) { toast(e.message, true); }
+      finally { el.disabled = false; }
+    });
+    app.addEventListener("submit", async (ev) => {
+      const f = ev.target.closest("form[data-form]");
+      if (!f) return;
+      ev.preventDefault();
+      const btn = f.querySelector("button:not([type=button])"), err = f.querySelector("[data-err]");
+      if (btn && btn.disabled) return;
+      if (err) err.textContent = "";
+      if (btn) btn.disabled = true;
+      const name = f.dataset.form;
+      try { const msg = await FORMS[name](f); if (msg) toast(msg); }
+      catch (e) {
+        const now = err && err.isConnected ? err : app.querySelector(`form[data-form="${name}"] [data-err]`);
+        if (now) { now.textContent = e.message; now.scrollIntoView({ block: "nearest" }); } else toast(e.message, true);
+      } finally { if (btn) btn.disabled = false; }
+    });
+    app.addEventListener("input", (ev) => {
+      const key = ev.target.dataset.filter;
+      if (key) { state[key] = ev.target.value; render(); }
+    });
+    app.addEventListener("change", async (ev) => {
+      const el = ev.target;
+      if (el.id === "stats-season") {
+        state.statsSeasonId = el.value; state.stats = null; render();
+        try { await loadStats(); } catch (e) { state.viewError = e.message; }
+        if (state.view === "stats") { render(); state.viewError = ""; }
+      } else if (el.dataset.pushPref) {
+        const key = el.dataset.pushPref;
+        saveSwitch(el, (v) => { state.push.prefs[key] = v; }, (v) => post("/push/prefs", { [key]: v }));
+      } else if (el.id === "toggle-reasons-trainer-only") {
+        saveSwitch(el, (v) => { state.reasonsTrainerOnly = v; updateOptStatus("sicht", v ? tx("Gründe nur für Trainer") : tx("Gründe für alle")); }, (v) => post("/settings", { reasonsTrainerOnly: v }));
+      } else if (el.id === "toggle-match-banner") {
+        saveSwitch(el, (v) => { state.showMatchBanner = v; }, (v) => post("/settings", { showMatchBanner: v }));
+      }
+    });
+    app.addEventListener("toggle", (ev) => { if (ev.target.dataset && ev.target.dataset.opt) state.optOpen[ev.target.dataset.opt] = ev.target.open; }, true);
+    // Kaputte Logo-Adressen: Bild weglassen statt ein zerbrochenes Symbol zeigen
+    app.addEventListener("error", (ev) => { if (ev.target.tagName === "IMG") ev.target.remove(); }, true);
+    $("nav").addEventListener("click", (ev) => { const b = ev.target.closest("[data-view]"); if (b) go(b.dataset.view); });
   }
-  bindInfoOverlay();
+  function updateOptStatus(key, text) { const el = document.querySelector(`[data-opt="${key}"] .opt-status`); if (el) el.textContent = text; }
 
-  // Sprachauswahl (Weltsymbol im Kopf neben dem "i")
-  function bindLang() {
-    const btn = document.getElementById("btn-lang");
-    const menu = document.getElementById("lang-menu");
-    if (!btn || !menu) return;
+  // ---------- Kopfzeile: Info + Sprache ----------
+
+  function bindHeader() {
+    $("club-name").textContent = CLUB_NAME;
+    $("info-club-description").textContent = tx("Trainingsanmeldung (Zusage/Vielleicht/Absage), Spielplan und Teilnahme-Statistik für den {club}.", { club: CLUB_NAME });
+    const info = $("info");
+    $("btn-info").onclick = () => info.showModal();
+    $("btn-info-close").onclick = () => info.close();
+    document.querySelectorAll("dialog").forEach((d) => d.addEventListener("click", (e) => { if (e.target === d) d.close(); })); // Tippen daneben schliesst
+
+    const btn = $("btn-lang"), menu = $("lang-menu");
+    const show = (on) => { menu.hidden = !on; btn.setAttribute("aria-expanded", String(on)); };
     menu.querySelectorAll("[data-lang]").forEach((b) => {
-      b.classList.toggle("active", b.getAttribute("data-lang") === I18N.lang);
+      b.classList.toggle("active", b.dataset.lang === I18N.lang);
       b.onclick = async () => {
-        const l = b.getAttribute("data-lang");
-        menu.hidden = true;
-        if (l === I18N.lang) return;
-        I18N.setLang(l);
-        if (state.me) { try { await api("/lang", { method: "POST", body: { lang: l } }); } catch (e) { /* nicht schlimm */ } }
-        location.reload(); // Seite neu laden: alle Texte, Datumsformate und Vorschauen kommen dann in der neuen Sprache
+        show(false);
+        if (b.dataset.lang === I18N.lang) return;
+        I18N.setLang(b.dataset.lang);
+        if (state.me) await quietly(post("/lang", { lang: b.dataset.lang }));
+        location.reload(); // alle Texte, Datumsformate und Vorschauen kommen dann in der neuen Sprache
       };
     });
-    btn.onclick = (e) => { e.stopPropagation(); menu.hidden = !menu.hidden; };
-    document.addEventListener("click", (e) => { if (!menu.contains(e.target)) menu.hidden = true; });
-    document.addEventListener("keydown", (e) => { if (e.key === "Escape") menu.hidden = true; });
+    btn.onclick = (e) => { e.stopPropagation(); show(menu.hidden); };
+    document.addEventListener("click", (e) => { if (!menu.contains(e.target)) show(false); });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape") show(false); });
   }
-  bindLang();
 
   // ---------- Start ----------
 
-  (async function init() {
-    try {
-      await loadMe();
-      if (!state.me) await loadPublicInfo();
-      if (state.me) {
-        await loadTrainings();
-        Promise.all([loadMatches(), loadSettings(), loadPushState()]).then(render); // im Hintergrund, blockiert den Rest nicht
-      }
-    } catch (e) {
-      // ignore
-    }
-    state.loading = false;
-    render();
-  })();
+  bindApp();
+  bindHeader();
+  history.replaceState({ view: "home" }, "");
+  boot();
 })();

@@ -1,58 +1,81 @@
 <!DOCTYPE html>
-<html lang="de">
+<html lang="de" data-theme="light">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Trainingsplaner</title>
-<meta name="theme-color" content="#2f6b3a">
+<meta name="theme-color" content="#000000">
 <meta name="description" content="Trainingsanmeldung und Statistik für den Verein">
 <link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icons/icon-192.png">
 <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Training">
+<link rel="preload" href="/fonts/sofia-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/sofia-sans-condensed.woff2" as="font" type="font/woff2" crossorigin>
+<script>
+  // Helle/dunkle Darstellung schon vor dem ersten Zeichnen setzen (kein Aufblitzen)
+  (function () {
+    var t = "system";
+    try { t = localStorage.getItem("theme") || "system"; } catch (e) {}
+    if (t === "system") t = window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", t);
+  })();
+</script>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<div class="field-lines"></div>
-<header>
-  <div class="header-row">
-    <img src="/icons/club-logo.png" alt="Vereinslogo" data-t-attrs="alt" class="header-logo">
-    <h1 data-t>Trainingsplaner</h1>
-    <button id="btn-lang" class="info-btn lang-btn" aria-label="Sprache / Language" title="Sprache / Language" aria-haspopup="true">
-      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M2.5 12h19"/><path d="M12 2.5c2.8 2.7 4.2 5.9 4.2 9.5s-1.4 6.8-4.2 9.5c-2.8-2.7-4.2-5.9-4.2-9.5S9.2 5.2 12 2.5z"/></svg>
-    </button>
-    <button id="btn-info" class="info-btn" aria-label="Info zur App" title="Info zur App" data-t-attrs="aria-label,title">i</button>
-    <div id="lang-menu" class="lang-menu" hidden>
-      <button type="button" data-lang="de"><span class="lang-check">✓</span> Deutsch</button>
-      <button type="button" data-lang="en"><span class="lang-check">✓</span> English</button>
+<header class="top">
+  <div class="top-row">
+    <img src="/icons/club-logo.png" alt="Vereinslogo" data-t-attrs="alt" class="top-logo" width="34" height="42">
+    <div class="top-title"><h1 data-t>Trainingsplaner</h1><span id="club-name"></span></div>
+    <nav id="nav" class="nav" aria-label="Hauptmenü" data-t-attrs="aria-label"></nav>
+    <div class="top-tools">
+      <button id="btn-lang" class="tool-btn" aria-label="Sprache / Language" title="Sprache / Language" aria-haspopup="true" aria-expanded="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M2.5 12h19"/><path d="M12 2.5c2.8 2.7 4.2 5.9 4.2 9.5s-1.4 6.8-4.2 9.5c-2.8-2.7-4.2-5.9-4.2-9.5S9.2 5.2 12 2.5z"/></svg>
+      </button>
+      <button id="btn-info" class="tool-btn" aria-label="Info zur App" title="Info zur App" data-t-attrs="aria-label,title">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M12 11v6"/><path d="M12 7.2v.1"/></svg>
+      </button>
+      <div id="lang-menu" class="lang-menu" hidden>
+        <button type="button" data-lang="de">Deutsch</button>
+        <button type="button" data-lang="en">English</button>
+      </div>
     </div>
   </div>
 </header>
-<div id="info-overlay" class="info-overlay" style="display:none;">
-  <div class="info-box">
-    <button id="btn-info-close" class="info-close" aria-label="Schließen" data-t-attrs="aria-label">✕</button>
-    <h3 data-t>Trainingsplaner</h3>
-    <p id="info-club-description">Trainingsanmeldung (Zusage/Vielleicht/Absage), Spielplan und Teilnahme-Statistik für den Verein.</p>
 
-    <p class="info-tech-label" data-t>Technik dahinter</p>
-    <ul class="info-tech-list">
-      <li data-t>Code &amp; Versionsverwaltung: GitHub</li>
-      <li data-t>Hosting: Vercel</li>
-      <li data-t>Datenbank: Turso</li>
-    </ul>
+<main class="wrap" id="app"></main>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-    <p class="info-tech-label" data-t>Änderungen gewünscht?</p>
-    <p data-t>Diese App wurde mit Unterstützung von Claude (KI von Anthropic) erstellt. Für Anpassungen
+<dialog id="ask" class="dialog">
+  <h2 id="ask-title"></h2>
+  <div id="ask-body"></div>
+  <div class="dialog-actions">
+    <button type="button" class="btn ghost" id="ask-no"></button>
+    <button type="button" class="btn" id="ask-yes"></button>
+  </div>
+</dialog>
+
+<dialog id="info" class="dialog">
+  <h2 data-t>Trainingsplaner</h2>
+  <p id="info-club-description"></p>
+  <h3 data-t>Technik dahinter</h3>
+  <ul>
+    <li data-t>Code &amp; Versionsverwaltung: GitHub</li>
+    <li data-t>Hosting: Vercel</li>
+    <li data-t>Datenbank: Turso</li>
+  </ul>
+  <h3 data-t>Änderungen gewünscht?</h3>
+  <p data-t>Diese App wurde mit Unterstützung von Claude (KI von Anthropic) erstellt. Für Anpassungen
        genügt es, Claude den Wunsch zu beschreiben — man bekommt eine aktualisierte ZIP-Datei mit
        dem Code, die einfach auf GitHub hochgeladen wird. Vercel erkennt das automatisch und
        aktualisiert die App von selbst, meist innerhalb einer Minute.</p>
-
-    <p class="powered-by">powered by Jakob Danecker</p>
-  </div>
-</div>
-<div id="whoami-bar"></div>
-<div class="wrap" id="app"></div>
+  <p class="powered-by">powered by Jakob Danecker</p>
+  <div class="dialog-actions"><button type="button" class="btn ghost" id="btn-info-close" data-t>Schließen</button></div>
+</dialog>
 
 <script src="/i18n.js"></script>
 <script src="/app.js"></script>

@@ -32,6 +32,7 @@ const viennaDateStr = (date) => new Intl.DateTimeFormat("sv-SE", { timeZone: "Eu
 
 function viennaDateTimeToUtc(dateStr, timeStr) {
   const naive = new Date(`${dateStr}T${timeStr}:00Z`);
+  if (Number.isNaN(naive.getTime())) return naive; // ungueltiges Datum: nie abstuerzen
   const fmt = new Intl.DateTimeFormat("en-US", { timeZone: "Europe/Vienna", timeZoneName: "shortOffset" });
   const part = fmt.formatToParts(naive).find((p) => p.type === "timeZoneName");
   const match = part && part.value.match(/GMT([+-]\d+)/);
@@ -54,7 +55,7 @@ function dayWord(dateStr, now, lang) {
   if (diff === 1) return lang === "en" ? "tomorrow" : "morgen";
   const [, m, d] = dateStr.split("-");
   const names = lang === "en" ? WEEKDAYS_EN : WEEKDAYS;
-  return `${names[new Date(`${dateStr}T12:00:00Z`).getUTCDay()]} ${d}.${m}.`;
+  return `${names[new Date(`${dateStr}T12:00:00Z`).getUTCDay()]} ${lang === "en" ? `${d}/${m}` : `${d}.${m}.`}`;
 }
 const capitalize = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
 const clip = (v, n) => {
@@ -64,7 +65,7 @@ const clip = (v, n) => {
 
 function trainingVars(t, now, lang) {
   const tag = dayWord(t.date, now, lang);
-  return { tag, Tag: capitalize(tag), datum: fmtDateL(t.date, lang), zeit: lang === "en" ? t.time : t.time, ort: t.ort || "" };
+  return { tag, Tag: capitalize(tag), datum: fmtDateL(t.date, lang), zeit: t.time, ort: t.ort || "" };
 }
 
 const fieldName = (lang, f) => (lang === "en" ? f + "En" : f); // welche Textvorlage (Deutsch/Englisch) gilt
@@ -183,6 +184,7 @@ function changeParts(before, after, lang) {
     parts.push(en ? `New time: ${after.time} (was: ${before.time})` : `Neue Uhrzeit: ${after.time} Uhr (vorher: ${before.time} Uhr)`);
   }
   if ((before.ort || "") !== (after.ort || "")) parts.push(en ? `New place: ${after.ort} (was: ${before.ort})` : `Neuer Ort: ${after.ort} (vorher: ${before.ort})`);
+  if (before.cancelled && !after.cancelled) parts.push(en ? "The training takes place after all" : "Das Training findet doch statt");
   if ((before.note || "") !== (after.note || "")) parts.push(after.note ? (en ? `Note: ${after.note}` : `Hinweis: ${after.note}`) : (en ? "Note removed" : "Hinweis entfernt"));
   return parts;
 }
@@ -359,7 +361,7 @@ async function tick(now = new Date(), { force = false } = {}) {
 
   const from = viennaDateStr(new Date(now.getTime() - 24 * 3600 * 1000));
   const to = viennaDateStr(new Date(now.getTime() + 5 * 24 * 3600 * 1000));
-  const trainings = await db.all("SELECT * FROM trainings WHERE date >= ? AND date <= ? ORDER BY date, time", [from, to]);
+  const trainings = await db.all("SELECT * FROM trainings WHERE date >= ? AND date <= ? AND cancelled = 0 ORDER BY date, time", [from, to]);
   if (trainings.length === 0) return out;
   const totalPlayers = (await db.get("SELECT COUNT(*) AS c FROM players", [])).c;
 
@@ -440,7 +442,7 @@ async function notifyTrainingChanged({ before, after, actorId }) {
   if (subs.length) await logger(SYSTEM, "verwaltung", `Benachrichtigung gesendet (Änderung) für Training ${fmtDate(after.date)} ${after.time}: ${res.timedOut ? "teilweise" : res.sent} von ${subs.length} Geräten`);
 }
 
-async function notifyTrainingCancelled({ training, actorId }) {
+async function notifyTrainingCancelled({ training, actorId, reason }) {
   if (!webpush) return;
   const cfg = await readConfig();
   if (!cfg.change.enabled) return;
@@ -452,7 +454,8 @@ async function notifyTrainingCancelled({ training, actorId }) {
       subs,
       (lang) => {
         const vars = trainingVars(training, now, lang);
-        return { title: renderTemplate(cfg.change[fieldName(lang, "cancelTitle")], vars), body: renderTemplate(cfg.change[fieldName(lang, "cancelBody")], vars), url: "/", tag: `change-${training.id}` };
+        const extra = reason ? ` ${lang === "en" ? "Reason" : "Grund"}: ${clip(reason, 160)}` : "";
+        return { title: renderTemplate(cfg.change[fieldName(lang, "cancelTitle")], vars), body: renderTemplate(cfg.change[fieldName(lang, "cancelBody")], vars) + extra, url: "/", tag: `change-${training.id}` };
       },
       6 * 3600
     ),
@@ -478,7 +481,7 @@ async function sendTest(playerId, kind, lang) {
   const title = cfg[kind][fieldName(lang, "title")];
   const body = cfg[kind][fieldName(lang, "body")];
   const subs = await subscriptionsFor(kind, { onlyPlayerId: playerId, ignorePrefs: true });
-  if (subs.length === 0) return { error: "Auf deinem Konto ist noch kein Gerät für Benachrichtigungen angemeldet. Aktiviere sie zuerst im Reiter „Trainings“ ganz unten." };
+  if (subs.length === 0) return { error: "Auf deinem Konto ist noch kein Gerät für Benachrichtigungen angemeldet. Aktiviere sie zuerst im Reiter „Profil“." };
   const res = await sendPayload(subs, { title: `Test: ${renderTemplate(title, vars)}`, body: renderTemplate(body, vars), url: "/", tag: `test-${kind}` }, 600);
   return { sent: res.sent, failed: res.failed, devices: subs.length };
 }
@@ -493,6 +496,8 @@ module.exports = {
   DEFAULTS,
   PLACEHOLDERS,
   setLogger,
+  viennaDateStr,
+  viennaDateTimeToUtc,
   isAvailable,
   getVapid,
   readConfig,

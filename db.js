@@ -30,11 +30,23 @@ async function all(sql, args = []) {
   return result.rows;
 }
 
-async function ensureColumn(table, column, definition) {
-  const info = await client.execute(`PRAGMA table_info(${table})`);
-  const exists = info.rows.some((c) => c.name === column);
-  if (!exists) {
-    await client.execute(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+// Mehrere Abfragen in EINEM Netzwerk-Aufruf (schneller) und - bei "write" - ganz oder gar nicht.
+async function batch(statements, mode = "write") {
+  return client.batch(statements.map((x) => (typeof x === "string" ? x : { sql: x[0], args: x[1] || [] })), mode);
+}
+
+async function ensureColumns(wanted) {
+  const tables = [...new Set(wanted.map(([t]) => t))];
+  const infos = await client.batch(tables.map((t) => `PRAGMA table_info(${t})`), "read");
+  for (const [table, column, definition] of wanted) {
+    const info = infos[tables.indexOf(table)];
+    if (info.rows.some((c) => c.name === column)) continue;
+    try {
+      await client.execute(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    } catch (e) {
+      // Zwei gleichzeitig startende Server koennen dieselbe Spalte anlegen wollen - dann war der andere schneller
+      if (!/duplicate column/i.test(String(e && e.message))) throw e;
+    }
   }
 }
 
@@ -43,7 +55,8 @@ let schemaPromise = null;
 function initSchema() {
   if (!schemaPromise) {
     schemaPromise = (async () => {
-      await client.execute(`
+      const ddl = [];
+      ddl.push(`
         CREATE TABLE IF NOT EXISTS players (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           name TEXT NOT NULL,
@@ -53,7 +66,7 @@ function initSchema() {
           created_at TEXT NOT NULL DEFAULT (datetime('now'))
         )
       `);
-      await client.execute(`
+      ddl.push(`
         CREATE TABLE IF NOT EXISTS trainings (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           date TEXT NOT NULL,
@@ -63,7 +76,7 @@ function initSchema() {
           created_at TEXT NOT NULL DEFAULT (datetime('now'))
         )
       `);
-      await client.execute(`
+      ddl.push(`
         CREATE TABLE IF NOT EXISTS responses (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           training_id INTEGER NOT NULL REFERENCES trainings(id) ON DELETE CASCADE,
@@ -74,7 +87,7 @@ function initSchema() {
           UNIQUE(training_id, player_id)
         )
       `);
-      await client.execute(`
+      ddl.push(`
         CREATE TABLE IF NOT EXISTS training_guests (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           training_id INTEGER NOT NULL REFERENCES trainings(id) ON DELETE CASCADE,
@@ -85,7 +98,7 @@ function initSchema() {
       // Spielplan, von Trainern manuell gepflegt (inkl. Gegner-Logo und optional Schiedsrichter).
       // Automatischer Abruf von fan.at wurde ausprobiert, ist aber technisch nicht zuverlaessig
       // moeglich (die Seite rendert ihre Inhalte per JavaScript im Browser) - siehe README.
-      await client.execute(`
+      ddl.push(`
         CREATE TABLE IF NOT EXISTS matches (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           opponent TEXT NOT NULL,
@@ -103,7 +116,7 @@ function initSchema() {
       `);
       // Einfache Schluessel-Wert-Tabelle fuer globale Ein-/Ausschalter, z. B. ob die
       // Spielvorschau im Trainingsplan angezeigt wird.
-      await client.execute(`
+      ddl.push(`
         CREATE TABLE IF NOT EXISTS settings (
           key TEXT PRIMARY KEY,
           value TEXT NOT NULL
@@ -114,7 +127,7 @@ function initSchema() {
       // nicht mit Jahren an Alt-Daten zuzumuellen. Trainings/Spiele werden NICHT fest einer
       // Saison zugeordnet (kein season_id-Feld), sondern ueber ihr Datum einer Saison
       // zugerechnet - dadurch war keine Datenmigration fuer bereits bestehende Eintraege noetig.
-      await client.execute(`
+      ddl.push(`
         CREATE TABLE IF NOT EXISTS seasons (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           name TEXT NOT NULL,
@@ -126,7 +139,7 @@ function initSchema() {
       // Protokoll ("Wer hat wann was gemacht"), nur fuer Trainer sichtbar. Eintraege werden nach
       // ca. 7 Tagen automatisch geloescht. actor_name wird mitgespeichert, damit der Eintrag auch
       // dann lesbar bleibt, wenn der Spieler spaeter geloescht wird.
-      await client.execute(`
+      ddl.push(`
         CREATE TABLE IF NOT EXISTS activity_log (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -137,9 +150,9 @@ function initSchema() {
           text TEXT NOT NULL
         )
       `);
-      await client.execute("CREATE INDEX IF NOT EXISTS idx_activity_log_created ON activity_log(created_at)");
+      ddl.push("CREATE INDEX IF NOT EXISTS idx_activity_log_created ON activity_log(created_at)");
       // Benachrichtigungen (Web-Push): angemeldete Geraete, persoenliche Schalter und "schon gesendet"-Marken
-      await client.execute(`
+      ddl.push(`
         CREATE TABLE IF NOT EXISTS push_subscriptions (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           player_id INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE,
@@ -149,7 +162,7 @@ function initSchema() {
           created_at TEXT NOT NULL DEFAULT (datetime('now'))
         )
       `);
-      await client.execute(`
+      ddl.push(`
         CREATE TABLE IF NOT EXISTS notify_prefs (
           player_id INTEGER PRIMARY KEY REFERENCES players(id) ON DELETE CASCADE,
           pref_reminder INTEGER NOT NULL DEFAULT 1,
@@ -157,7 +170,7 @@ function initSchema() {
           pref_summary INTEGER NOT NULL DEFAULT 1
         )
       `);
-      await client.execute(`
+      ddl.push(`
         CREATE TABLE IF NOT EXISTS notification_sent (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           kind TEXT NOT NULL,
@@ -166,14 +179,38 @@ function initSchema() {
           UNIQUE(kind, training_id)
         )
       `);
+      // Fehlgeschlagene Anmeldungen der letzten Minuten (Schutz vor Passwort-Erraten)
+      ddl.push(`
+        CREATE TABLE IF NOT EXISTS login_failures (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          key TEXT NOT NULL,
+          at INTEGER NOT NULL
+        )
+      `);
+      ddl.push("CREATE INDEX IF NOT EXISTS idx_login_failures_key ON login_failures(key, at)");
+      ddl.push("CREATE INDEX IF NOT EXISTS idx_trainings_date ON trainings(date, time)");
+      ddl.push("CREATE INDEX IF NOT EXISTS idx_training_guests_training ON training_guests(training_id)");
+      await client.batch(ddl, "write");
       // Migration fuer Datenbanken aus der Vor-Vercel-Version (falls per --from-file importiert):
       // is_guest wird nicht mehr gebraucht, macht aber nichts, wenn die Spalte noch existiert.
-      await ensureColumn("players", "is_admin", "INTEGER NOT NULL DEFAULT 0");
-      // Sprache des Spielers (de/en): bestimmt, in welcher Sprache Benachrichtigungen ankommen
-      await ensureColumn("players", "lang", "TEXT NOT NULL DEFAULT 'de'");
+      await ensureColumns([
+        ["players", "is_admin", "INTEGER NOT NULL DEFAULT 0"],
+        // Sprache des Spielers (de/en): bestimmt, in welcher Sprache Benachrichtigungen ankommen
+        ["players", "lang", "TEXT NOT NULL DEFAULT 'de'"],
+        // Wird bei jeder Passwort-Aenderung erhoeht: alte Anmeldungen auf anderen Geraeten gelten dann nicht mehr
+        ["players", "session_version", "INTEGER NOT NULL DEFAULT 0"],
+        // 1 = Trainer hat ein vorlaeufiges Passwort vergeben, der Spieler soll es aendern
+        ["players", "must_change_password", "INTEGER NOT NULL DEFAULT 0"],
+        // Abgesagte Trainings bleiben sichtbar (statt geloescht zu werden) und zaehlen nicht in der Statistik
+        ["trainings", "cancelled", "INTEGER NOT NULL DEFAULT 0"],
+        ["trainings", "cancel_reason", "TEXT"],
+      ]);
     })();
+    // Schlaegt der erste Versuch fehl (Datenbank kurz nicht erreichbar), beim naechsten Aufruf neu versuchen -
+    // sonst wuerde dieser Server den Fehler dauerhaft behalten.
+    schemaPromise.catch(() => { schemaPromise = null; });
   }
   return schemaPromise;
 }
 
-module.exports = { client, run, get, all, initSchema };
+module.exports = { client, run, get, all, batch, initSchema };

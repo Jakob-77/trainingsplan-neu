@@ -1,3 +1,4 @@
+const crypto = require("crypto");
 const express = require("express");
 const bcrypt = require("bcryptjs");
 const db = require("../db");
@@ -6,7 +7,24 @@ const push = require("../push");
 const i18n = require("../i18n-server");
 
 const app = express();
+app.disable("x-powered-by");
+
+// Express 4 faengt Fehler in async-Funktionen nicht ab: die Anfrage wuerde haengen bleiben oder der Server abstuerzen.
+// Deshalb wird jeder Handler hier einmal zentral abgesichert - Fehler landen beim Fehler-Handler ganz unten.
+for (const method of ["get", "post", "put", "delete"]) {
+  const original = app[method].bind(app);
+  app[method] = (path, ...handlers) =>
+    handlers.length === 0
+      ? original(path) // app.get("einstellung")
+      : original(path, ...handlers.map((h) => (req, res, next) => Promise.resolve(h(req, res, next)).catch(next)));
+}
+
 app.use(express.json());
+app.use((req, res, next) => {
+  if (!req.body || typeof req.body !== "object") req.body = {};
+  res.setHeader("Cache-Control", "no-store"); // persoenliche Daten nie zwischenspeichern
+  next();
+});
 
 // Sprache des Browsers (Header X-Lang): Fehlermeldungen werden auf Englisch uebersetzt, wenn gewuenscht.
 app.use((req, res, next) => {
@@ -35,22 +53,93 @@ app.use(async (req, res, next) => {
 
 // ---------- Hilfsfunktionen ----------
 
+// Prueft Cookie UND ob es den Spieler noch gibt (geloeschte Spieler und alte Passwoerter verlieren sofort den Zugang).
 async function requireLogin(req, res, next) {
-  const playerId = auth.getPlayerIdFromReq(req);
-  if (!playerId) return res.status(401).json({ error: "Nicht angemeldet." });
-  req.playerId = playerId;
+  const player = await playerFromSession(req);
+  if (!player) return res.status(401).json({ error: "Nicht angemeldet." });
+  req.playerId = player.id;
+  req.player = player;
   next();
 }
 
-async function requireAdmin(req, res, next) {
-  const p = await db.get("SELECT is_admin FROM players WHERE id = ?", [req.playerId]);
-  if (!p || !p.is_admin) return res.status(403).json({ error: "Nur fuer Trainer verfuegbar." });
+async function playerFromSession(req) {
+  const session = auth.getSession(req);
+  if (!session || !Number.isInteger(session.playerId)) return null;
+  const player = await db.get("SELECT * FROM players WHERE id = ?", [session.playerId]);
+  if (!player || Number(player.session_version || 0) !== session.version) return null;
+  req.sessionIssuedAt = session.issuedAt;
+  return player;
+}
+
+function requireAdmin(req, res, next) {
+  if (!req.player || !req.player.is_admin) return res.status(403).json({ error: "Nur fuer Trainer verfuegbar." });
   next();
 }
 
 function publicPlayer(row) {
-  return { id: row.id, name: row.name, email: row.email, isAdmin: !!row.is_admin, lang: row.lang === "en" ? "en" : "de" };
+  return {
+    id: row.id,
+    name: row.name,
+    email: row.email,
+    isAdmin: !!row.is_admin,
+    lang: row.lang === "en" ? "en" : "de",
+    mustChangePassword: !!row.must_change_password,
+  };
 }
+
+// ---------- Eingaben pruefen ----------
+
+const str = (v, max = 500) => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "").trim().slice(0, max);
+
+// Akzeptiert 2027-03-14 und 14.3.2027, liefert immer JJJJ-MM-TT oder null (auch bei 31.02.)
+function cleanDate(v) {
+  const t = str(v, 20);
+  let m = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  let y, mo, d;
+  if (m) [, y, mo, d] = m;
+  else if ((m = t.match(/^(\d{1,2})\.\s?(\d{1,2})\.\s?(\d{4})$/))) [, d, mo, y] = m;
+  else return null;
+  const iso = `${y}-${mo.padStart(2, "0")}-${d.padStart(2, "0")}`;
+  const parsed = new Date(`${iso}T12:00:00Z`);
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== iso) return null;
+  return Number(y) >= 2000 && Number(y) <= 2100 ? iso : null;
+}
+
+// Akzeptiert 9:00, 09:00, 9.00, "16:00 Uhr", liefert immer SS:MM oder null
+function cleanTime(v) {
+  const m = str(v, 20).match(/^(\d{1,2})[:.](\d{2})(?::\d{2})?(?:\s*(?:Uhr|h))?$/i);
+  if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) return null;
+  return `${m[1].padStart(2, "0")}:${m[2]}`;
+}
+
+function cleanBool(v) {
+  if (typeof v === "string") return !["", "0", "false", "nein", "no", "auswärts", "auswaerts", "away"].includes(v.trim().toLowerCase());
+  return !!v;
+}
+
+const cleanUrl = (v) => {
+  const t = str(v, 1000);
+  return /^(https?:\/\/|\/)/i.test(t) ? t : null;
+};
+
+// ---------- Schutz vor Passwort-Erraten ----------
+// Gezaehlt wird pro Anschluss (IP) und E-Mail, damit niemand ein fremdes Konto aussperren kann.
+
+const FAIL_WINDOW_MS = 15 * 60 * 1000;
+const clientIp = (req) => String(req.headers["x-forwarded-for"] || (req.socket && req.socket.remoteAddress) || "").split(",")[0].trim();
+
+async function tooManyFailures(key, max) {
+  const row = await db.get("SELECT COUNT(*) AS c FROM login_failures WHERE key = ? AND at > ?", [key, Date.now() - FAIL_WINDOW_MS]);
+  return Number(row.c) >= max;
+}
+async function noteFailure(key) {
+  await db.batch([
+    ["DELETE FROM login_failures WHERE at < ?", [Date.now() - FAIL_WINDOW_MS]],
+    ["INSERT INTO login_failures (key, at) VALUES (?, ?)", [key, Date.now()]],
+  ]);
+}
+const clearFailures = (key) => db.run("DELETE FROM login_failures WHERE key = ?", [key]);
+const TOO_MANY = "Zu viele Versuche. Bitte in 15 Minuten noch einmal probieren.";
 
 // ---------- Protokoll ----------
 const LOG_RETENTION_DAYS = 7;
@@ -71,13 +160,7 @@ const clip = (v, n = 60) => {
 };
 
 async function actorOf(req) {
-  if (!req || !req.playerId) return { id: null, name: null };
-  try {
-    const p = await db.get("SELECT name FROM players WHERE id = ?", [req.playerId]);
-    return { id: req.playerId, name: p ? p.name : null };
-  } catch (e) {
-    return { id: req.playerId, name: null };
-  }
+  return req && req.player ? { id: req.player.id, name: req.player.name } : { id: null, name: null };
 }
 
 async function pruneLog() {
@@ -113,80 +196,121 @@ function diffText(pairs) {
 const matchLabel = (m) =>
   `Spiel ${m.is_home ? "(Heim)" : "(Auswärts)"} gegen ${m.opponent}, ${fmtDateTime(m.date, m.time)}`;
 
-// Der Vercel-Server laeuft intern in UTC, Trainingszeiten sind aber als Wiener Ortszeit
-// gemeint. Diese Funktion rechnet "Datum + Uhrzeit in Wien" in den tatsaechlichen
-// UTC-Zeitpunkt um (beruecksichtigt Sommer-/Winterzeit automatisch).
-function viennaDateTimeToUtc(dateStr, timeStr) {
-  const naive = new Date(`${dateStr}T${timeStr}:00Z`);
-  const fmt = new Intl.DateTimeFormat("en-US", { timeZone: "Europe/Vienna", timeZoneName: "shortOffset" });
-  const part = fmt.formatToParts(naive).find((p) => p.type === "timeZoneName");
-  const match = part && part.value.match(/GMT([+-]\d+)/);
-  const offsetHours = match ? parseInt(match[1], 10) : 1;
-  return new Date(naive.getTime() - offsetHours * 3600 * 1000);
-}
+// Der Server laeuft in UTC, Trainingszeiten sind Wiener Ortszeit (Umrechnung inkl. Sommerzeit in push.js)
+const { viennaDateTimeToUtc, viennaDateStr } = push;
+const todayInVienna = () => viennaDateStr(new Date());
 
 // ---------- Auth ----------
 
 app.post("/api/register", async (req, res) => {
-  const { name, email, password, clubWord } = req.body || {};
+  const name = str(req.body.name, 60);
+  const cleanEmail = str(req.body.email, 200).toLowerCase();
+  const password = typeof req.body.password === "string" ? req.body.password : "";
   // Vereinswort zuerst pruefen: Fremde erfahren so nicht einmal, ob eine E-Mail schon registriert ist.
   const requiredWord = await readClubWord();
-  if (requiredWord && normalizeWord(clubWord) !== normalizeWord(requiredWord)) {
-    await logActivity(
-      { id: null, name: null },
-      "konto",
-      `Registrierung mit falschem Vereinswort versucht (Name: ${clip(name, 40) || "–"}, E-Mail: ${clip(email, 60) || "–"})`
-    );
-    return res.status(403).json({ error: "Das Vereinswort stimmt nicht. Bitte beim Trainer nachfragen." });
+  const failKey = `word|${clientIp(req)}`;
+  if (requiredWord) {
+    if (await tooManyFailures(failKey, 20)) return res.status(429).json({ error: TOO_MANY });
+    if (normalizeWord(req.body.clubWord) !== normalizeWord(requiredWord)) {
+      await noteFailure(failKey);
+      await logActivity(
+        { id: null, name: null },
+        "konto",
+        `Registrierung mit falschem Vereinswort versucht (Name: ${clip(name, 40) || "–"}, E-Mail: ${clip(cleanEmail, 60) || "–"})`
+      );
+      return res.status(403).json({ error: "Das Vereinswort stimmt nicht. Bitte beim Trainer nachfragen." });
+    }
   }
-  if (!name || !name.trim() || !email || !email.includes("@") || !password || password.length < 6) {
+  if (!name || !/^[^\s@]+@[^\s@]+$/.test(cleanEmail) || password.length < 6) {
     return res.status(400).json({ error: "Bitte Name, gueltige E-Mail und ein Passwort mit mind. 6 Zeichen angeben." });
   }
-  const cleanEmail = email.trim().toLowerCase();
   const existing = await db.get("SELECT id FROM players WHERE email = ?", [cleanEmail]);
   if (existing) return res.status(409).json({ error: "Diese E-Mail ist bereits registriert." });
 
   const countRow = await db.get("SELECT COUNT(*) AS c FROM players", []);
-  const isFirst = countRow.c === 0;
-  const hash = bcrypt.hashSync(password, 10);
-  const result = await db.run(
-    "INSERT INTO players (name, email, password_hash, is_admin) VALUES (?, ?, ?, ?)",
-    [name.trim(), cleanEmail, hash, isFirst ? 1 : 0]
-  );
-  const playerId = Number(result.lastInsertRowid);
-  auth.setAuthCookie(res, playerId);
-  if (req.lang === "en") await db.run("UPDATE players SET lang = 'en' WHERE id = ?", [playerId]);
-  const player = await db.get("SELECT * FROM players WHERE id = ?", [playerId]);
-  await logActivity({ id: playerId, name: player.name }, "konto", isFirst ? "Neu registriert (erster Spieler, automatisch Trainer)" : "Neu registriert");
+  const isFirst = Number(countRow.c) === 0;
+  const hash = await bcrypt.hash(password, 10);
+  let result;
+  try {
+    result = await db.run(
+      "INSERT INTO players (name, email, password_hash, is_admin, lang) VALUES (?, ?, ?, ?, ?)",
+      [name, cleanEmail, hash, isFirst ? 1 : 0, req.lang]
+    );
+  } catch (e) {
+    // Doppelklick auf "Registrieren": die zweite Anfrage scheitert an der eindeutigen E-Mail
+    if (/unique/i.test(String(e && e.message))) return res.status(409).json({ error: "Diese E-Mail ist bereits registriert." });
+    throw e;
+  }
+  const player = await db.get("SELECT * FROM players WHERE id = ?", [Number(result.lastInsertRowid)]);
+  auth.setAuthCookie(res, player.id, 0);
+  await logActivity({ id: player.id, name: player.name }, "konto", isFirst ? "Neu registriert (erster Spieler, automatisch Trainer)" : "Neu registriert");
   res.json({ player: publicPlayer(player) });
 });
 
 app.post("/api/login", async (req, res) => {
-  const { email, password } = req.body || {};
+  const email = str(req.body.email, 200).toLowerCase();
+  const password = typeof req.body.password === "string" ? req.body.password : "";
   if (!email || !password) return res.status(400).json({ error: "Bitte E-Mail und Passwort angeben." });
-  const player = await db.get("SELECT * FROM players WHERE email = ?", [email.trim().toLowerCase()]);
-  if (!player || !bcrypt.compareSync(password, player.password_hash)) {
+  const failKey = `login|${clientIp(req)}|${email}`;
+  if (await tooManyFailures(failKey, 10)) return res.status(429).json({ error: TOO_MANY });
+  const player = await db.get("SELECT * FROM players WHERE email = ?", [email]);
+  if (!player || !(await bcrypt.compare(password, player.password_hash))) {
+    await noteFailure(failKey);
     await logActivity({ id: null, name: null }, "konto", `Fehlgeschlagene Anmeldung (E-Mail: ${clip(email, 60)})`);
     return res.status(401).json({ error: "E-Mail oder Passwort ist falsch." });
   }
-  auth.setAuthCookie(res, player.id);
+  await clearFailures(failKey);
+  auth.setAuthCookie(res, player.id, Number(player.session_version || 0));
   await logActivity({ id: player.id, name: player.name }, "konto", "Angemeldet");
   res.json({ player: publicPlayer(player) });
 });
 
 app.post("/api/logout", async (req, res) => {
-  const pid = auth.getPlayerIdFromReq(req);
-  if (pid) await logActivity(await actorOf({ playerId: pid }), "konto", "Abgemeldet");
+  const player = await playerFromSession(req);
+  if (player) await logActivity({ id: player.id, name: player.name }, "konto", "Abgemeldet");
   auth.clearAuthCookie(res);
   res.json({ ok: true });
 });
 
 app.get("/api/me", async (req, res) => {
-  const playerId = auth.getPlayerIdFromReq(req);
-  if (!playerId) return res.json({ player: null });
-  const player = await db.get("SELECT * FROM players WHERE id = ?", [playerId]);
+  const player = await playerFromSession(req);
   if (!player) return res.json({ player: null });
+  // Anmeldung verlaengert sich beim Benutzen (hoechstens 1x taeglich ein neues Cookie)
+  if (Date.now() / 1000 - (req.sessionIssuedAt || 0) > 24 * 3600) auth.setAuthCookie(res, player.id, Number(player.session_version || 0));
   res.json({ player: publicPlayer(player) });
+});
+
+// ---------- Eigenes Konto ----------
+
+app.post("/api/me/name", requireLogin, async (req, res) => {
+  const name = str(req.body.name, 60);
+  if (!name) return res.status(400).json({ error: "Bitte einen Namen angeben." });
+  if (name !== req.player.name) {
+    await db.run("UPDATE players SET name = ? WHERE id = ?", [name, req.playerId]);
+    await logActivity(await actorOf(req), "konto", `Name geändert: ${req.player.name} → ${name}`);
+  }
+  res.json({ ok: true, name });
+});
+
+app.post("/api/me/password", requireLogin, async (req, res) => {
+  const current = typeof req.body.current === "string" ? req.body.current : "";
+  const next = typeof req.body.next === "string" ? req.body.next : "";
+  if (next.length < 6) return res.status(400).json({ error: "Das neue Passwort braucht mindestens 6 Zeichen." });
+  const failKey = `password|${req.playerId}`;
+  if (await tooManyFailures(failKey, 10)) return res.status(429).json({ error: TOO_MANY });
+  if (!(await bcrypt.compare(current, req.player.password_hash))) {
+    await noteFailure(failKey);
+    return res.status(400).json({ error: "Das bisherige Passwort stimmt nicht." });
+  }
+  const version = Number(req.player.session_version || 0) + 1;
+  await db.run("UPDATE players SET password_hash = ?, session_version = ?, must_change_password = 0 WHERE id = ?", [
+    await bcrypt.hash(next, 10),
+    version,
+    req.playerId,
+  ]);
+  auth.setAuthCookie(res, req.playerId, version); // dieses Geraet bleibt angemeldet, alle anderen nicht
+  await logActivity(await actorOf(req), "konto", "Passwort geändert");
+  res.json({ ok: true });
 });
 
 // ---------- Einstellungen (z. B. Spielvorschau ein-/ausblendbar) ----------
@@ -228,8 +352,7 @@ async function saveSetting(key, flag) {
 
 app.get("/api/settings", requireLogin, async (req, res) => {
   const settings = await readSettings();
-  const me = await db.get("SELECT is_admin FROM players WHERE id = ?", [req.playerId]);
-  if (me && me.is_admin) settings.clubWord = await readClubWord(); // nur Trainer sehen das Wort
+  if (req.player.is_admin) settings.clubWord = await readClubWord(); // nur Trainer sehen das Wort
   res.json(settings);
 });
 
@@ -279,7 +402,7 @@ function findCurrentSeason(seasons, todayStr) {
 
 app.get("/api/seasons", requireLogin, async (req, res) => {
   const seasons = await db.all("SELECT * FROM seasons ORDER BY start_date DESC", []);
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = todayInVienna();
   const current = findCurrentSeason(seasons, todayStr);
   res.json({
     seasons: seasons.map((s) => ({ id: s.id, name: s.name, startDate: s.start_date, endDate: s.end_date })),
@@ -288,8 +411,10 @@ app.get("/api/seasons", requireLogin, async (req, res) => {
 });
 
 app.post("/api/seasons", requireLogin, requireAdmin, async (req, res) => {
-  const { name, startDate, endDate } = req.body || {};
-  if (!name || !name.trim() || !startDate || !endDate) {
+  const name = str(req.body.name, 80);
+  const startDate = cleanDate(req.body.startDate);
+  const endDate = cleanDate(req.body.endDate);
+  if (!name || !startDate || !endDate) {
     return res.status(400).json({ error: "Bitte Name, Start- und Enddatum angeben." });
   }
   if (endDate < startDate) {
@@ -313,8 +438,10 @@ app.post("/api/seasons", requireLogin, requireAdmin, async (req, res) => {
 // werden ueber ihr Datum zugerechnet - die Statistik passt sich dadurch automatisch an.
 app.put("/api/seasons/:id", requireLogin, requireAdmin, async (req, res) => {
   const id = Number(req.params.id);
-  const { name, startDate, endDate } = req.body || {};
-  if (!name || !name.trim() || !startDate || !endDate) {
+  const name = str(req.body.name, 80);
+  const startDate = cleanDate(req.body.startDate);
+  const endDate = cleanDate(req.body.endDate);
+  if (!name || !startDate || !endDate) {
     return res.status(400).json({ error: "Bitte Name, Start- und Enddatum angeben." });
   }
   if (endDate < startDate) {
@@ -365,12 +492,33 @@ app.post("/api/players/:id/admin", requireLogin, requireAdmin, async (req, res) 
   }
   await db.run("UPDATE players SET is_admin = ? WHERE id = ?", [p.is_admin ? 0 : 1, id]);
   await logActivity(await actorOf(req), "verwaltung", p.is_admin ? `Trainer-Rolle entzogen: ${p.name}` : `Zum Trainer ernannt: ${p.name}`);
-  res.json({ ok: true });
+  res.json({ ok: true, isAdmin: !p.is_admin });
 });
 
-// Spieler loeschen - z. B. bei vergessenem Passwort (Spieler kann sich danach mit
-// derselben oder einer anderen E-Mail neu registrieren) oder wenn jemand den Verein
-// verlassen hat. Ein Admin kann sich nicht selbst loeschen (Schutz vor versehentlichem
+// Passwort vergessen: Trainer erzeugt ein vorlaeufiges Passwort und gibt es dem Spieler weiter. Alle Rueckmeldungen
+// und die Statistik bleiben erhalten (frueher musste der Spieler dafuer geloescht werden).
+const PW_WORDS = ["ball", "tor", "pass", "feld", "rasen", "anpfiff", "abseits", "flanke", "ecke", "elfer", "joker", "kapitaen", "libero", "stuermer", "sechser", "zehner", "forelle", "wimpel", "trikot", "stutzen", "kabine", "tribuene", "pokal", "tabelle", "derby", "heimsieg", "freistoss", "einwurf", "kopfball", "dribbling", "konter", "volley"];
+function temporaryPassword() {
+  const word = () => PW_WORDS[crypto.randomInt(PW_WORDS.length)];
+  return `${word()}-${crypto.randomInt(1000, 10000)}-${word()}`;
+}
+
+app.post("/api/players/:id/reset-password", requireLogin, requireAdmin, async (req, res) => {
+  const id = Number(req.params.id);
+  if (id === req.playerId) return res.status(400).json({ error: "Dein eigenes Passwort änderst du unter „Profil“." });
+  const p = await db.get("SELECT id, name, email FROM players WHERE id = ?", [id]);
+  if (!p) return res.status(404).json({ error: "Spieler nicht gefunden." });
+  const password = temporaryPassword();
+  await db.run(
+    "UPDATE players SET password_hash = ?, session_version = session_version + 1, must_change_password = 1 WHERE id = ?",
+    [await bcrypt.hash(password, 10), id]
+  );
+  await logActivity(await actorOf(req), "verwaltung", `Passwort zurückgesetzt: ${p.name}`);
+  res.json({ ok: true, password, email: p.email });
+});
+
+// Spieler loeschen - z. B. wenn jemand den Verein verlassen hat. Fuer ein vergessenes Passwort gibt es
+// "Passwort zuruecksetzen" (oben). Ein Admin kann sich nicht selbst loeschen (Schutz vor versehentlichem
 // Aussperren, falls er der einzige Trainer ist) - dafuer stattdessen die Trainer-Rolle
 // abgeben und einen anderen Trainer bitten, den Account zu entfernen.
 app.delete("/api/players/:id", requireLogin, requireAdmin, async (req, res) => {
@@ -381,52 +529,70 @@ app.delete("/api/players/:id", requireLogin, requireAdmin, async (req, res) => {
   const p = await db.get("SELECT id, name FROM players WHERE id = ?", [id]);
   if (!p) return res.status(404).json({ error: "Spieler nicht gefunden." });
   const respCount = await db.get("SELECT COUNT(*) AS c FROM responses WHERE player_id = ?", [id]);
-  await db.run("DELETE FROM push_subscriptions WHERE player_id = ?", [id]);
-  await db.run("DELETE FROM notify_prefs WHERE player_id = ?", [id]);
-  await db.run("DELETE FROM players WHERE id = ?", [id]);
+  await db.batch([
+    ["DELETE FROM push_subscriptions WHERE player_id = ?", [id]],
+    ["DELETE FROM notify_prefs WHERE player_id = ?", [id]],
+    ["DELETE FROM responses WHERE player_id = ?", [id]],
+    ["DELETE FROM players WHERE id = ?", [id]],
+  ]);
   await logActivity(await actorOf(req), "verwaltung", `Spieler gelöscht: ${p.name} (${respCount ? respCount.c : 0} Rückmeldungen mit entfernt)`);
   res.json({ ok: true });
 });
 
 // ---------- Trainings ----------
 
-app.get("/api/trainings", requireLogin, async (req, res) => {
-  const trainings = await db.all("SELECT * FROM trainings ORDER BY date, time", []);
-  const responses = await db.all("SELECT * FROM responses", []);
-  const guests = await db.all("SELECT * FROM training_guests ORDER BY name COLLATE NOCASE", []);
+// Zaehlt nur Rueckmeldungen von Spielern, die es noch gibt
+const COUNTS_SQL = `SELECT r.training_id, r.status, COUNT(*) AS c FROM responses r
+   JOIN players p ON p.id = r.player_id JOIN trainings t ON t.id = r.training_id`;
 
-  const result = trainings.map((t) => {
-    const myResp = responses.find((r) => r.training_id === t.id && r.player_id === req.playerId);
-    const guestsForTraining = guests
-      .filter((g) => g.training_id === t.id)
-      .map((g) => ({ id: g.id, name: g.name }));
-    // Kompakte Zaehler fuer die Schnellansicht (Daumen hoch/runter) direkt mitliefern, damit
-    // sie ohne Extra-Abruf sofort sichtbar sind - die Detailnamen gibt es weiterhin nur ueber
-    // "Uebersicht anzeigen" (/api/trainings/:id/overview).
-    const trainingResponses = responses.filter((r) => r.training_id === t.id);
-    const zusageCount = trainingResponses.filter((r) => r.status === "zusage").length;
-    const vielleichtCount = trainingResponses.filter((r) => r.status === "vielleicht").length;
-    const absageCount = trainingResponses.filter((r) => r.status === "absage").length;
-    return {
+// ?from=JJJJ-MM-TT: nur Trainings ab diesem Tag (fuer das automatische Nachladen - spart Datenbank-Zugriffe)
+app.get("/api/trainings", requireLogin, async (req, res) => {
+  const from = cleanDate(req.query.from) || "0000-00-00";
+  const [trainings, counts, mine, guests] = (
+    await db.batch(
+      [
+        ["SELECT * FROM trainings WHERE date >= ? ORDER BY date, time", [from]],
+        [`${COUNTS_SQL} WHERE t.date >= ? GROUP BY r.training_id, r.status`, [from]],
+        ["SELECT training_id, status, reason FROM responses WHERE player_id = ?", [req.playerId]],
+        ["SELECT g.id, g.training_id, g.name FROM training_guests g JOIN trainings t ON t.id = g.training_id WHERE t.date >= ? ORDER BY g.name COLLATE NOCASE", [from]],
+      ],
+      "read"
+    )
+  ).map((x) => x.rows);
+
+  const countOf = {};
+  counts.forEach((r) => { countOf[`${r.training_id}|${r.status}`] = Number(r.c); });
+  const myOf = {};
+  mine.forEach((r) => { myOf[r.training_id] = r; });
+  const guestsOf = {};
+  guests.forEach((g) => { (guestsOf[g.training_id] = guestsOf[g.training_id] || []).push({ id: g.id, name: g.name }); });
+
+  res.json({
+    trainings: trainings.map((t) => ({
       id: t.id,
       date: t.date,
       time: t.time,
       ort: t.ort,
       note: t.note,
-      myStatus: myResp ? myResp.status : null,
-      myReason: myResp ? myResp.reason : null,
-      guests: guestsForTraining,
-      zusageCount,
-      vielleichtCount,
-      absageCount,
-    };
+      cancelled: !!t.cancelled,
+      cancelReason: t.cancel_reason || null,
+      myStatus: myOf[t.id] ? myOf[t.id].status : null,
+      myReason: myOf[t.id] ? myOf[t.id].reason : null,
+      guests: guestsOf[t.id] || [],
+      zusageCount: countOf[`${t.id}|zusage`] || 0,
+      vielleichtCount: countOf[`${t.id}|vielleicht`] || 0,
+      absageCount: countOf[`${t.id}|absage`] || 0,
+    })),
   });
-  res.json({ trainings: result });
 });
 
+function cleanTraining(body) {
+  return { date: cleanDate(body.date), time: cleanTime(body.time), ort: str(body.ort, 120), note: str(body.note, 500) || null };
+}
+
 app.post("/api/trainings", requireLogin, requireAdmin, async (req, res) => {
-  const { date, time, ort, note } = req.body || {};
-  if (!date || !time || !ort || !ort.trim()) {
+  const { date, time, ort, note } = cleanTraining(req.body);
+  if (!date || !time || !ort) {
     return res.status(400).json({ error: "Bitte Datum, Uhrzeit und Ort angeben." });
   }
   // Verhindert doppelte Trainings am selben Datum/Uhrzeit - wichtig, damit beim Anlegen
@@ -437,7 +603,7 @@ app.post("/api/trainings", requireLogin, requireAdmin, async (req, res) => {
   }
   const result = await db.run(
     "INSERT INTO trainings (date, time, ort, note) VALUES (?, ?, ?, ?)",
-    [date, time, ort.trim(), (note || "").trim() || null]
+    [date, time, ort, note]
   );
   // Bei Serientermine-Anlage (Header X-Log-Batch) schreibt das Frontend am Ende EINEN Sammel-Eintrag.
   if (req.headers["x-log-batch"] !== "1") {
@@ -446,10 +612,37 @@ app.post("/api/trainings", requireLogin, requireAdmin, async (req, res) => {
   res.json({ id: Number(result.lastInsertRowid), inserted: true });
 });
 
+// Serientermine: alle Termine in einem Aufruf anlegen (schnell, und bricht nicht mittendrin ab, wenn das Handy schlafen geht)
+app.post("/api/trainings/series", requireLogin, requireAdmin, async (req, res) => {
+  const time = cleanTime(req.body.time);
+  const ort = str(req.body.ort, 120);
+  const note = str(req.body.note, 500) || null;
+  const dates = [...new Set((Array.isArray(req.body.dates) ? req.body.dates : []).map(cleanDate).filter(Boolean))].sort();
+  if (!time || !ort || dates.length === 0) return res.status(400).json({ error: "Bitte Datum, Uhrzeit und Ort angeben." });
+  if (dates.length > 150) return res.status(400).json({ error: "Höchstens 150 Termine auf einmal." });
+  const results = await db.batch(
+    dates.map((date) => [
+      "INSERT INTO trainings (date, time, ort, note) SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM trainings WHERE date = ? AND time = ?)",
+      [date, time, ort, note, date, time],
+    ])
+  );
+  const created = results.reduce((n, r) => n + Number(r.rowsAffected), 0);
+  const skipped = dates.length - created;
+  if (created > 0) {
+    await logActivity(
+      await actorOf(req),
+      "verwaltung",
+      `Serientermine angelegt: ${created} Trainings (${fmtDate(dates[0])} – ${fmtDate(dates[dates.length - 1])}, ${time} Uhr, ${clip(ort, 40)})` +
+        (skipped ? `, ${skipped} bereits vorhanden übersprungen` : "")
+    );
+  }
+  res.json({ created, skipped });
+});
+
 app.put("/api/trainings/:id", requireLogin, requireAdmin, async (req, res) => {
   const id = Number(req.params.id);
-  const { date, time, ort, note } = req.body || {};
-  if (!date || !time || !ort || !ort.trim()) {
+  const { date, time, ort, note } = cleanTraining(req.body);
+  if (!date || !time || !ort) {
     return res.status(400).json({ error: "Bitte Datum, Uhrzeit und Ort angeben." });
   }
   const existing = await db.get("SELECT * FROM trainings WHERE id = ?", [id]);
@@ -461,7 +654,7 @@ app.put("/api/trainings/:id", requireLogin, requireAdmin, async (req, res) => {
   }
   await db.run(
     "UPDATE trainings SET date = ?, time = ?, ort = ?, note = ? WHERE id = ?",
-    [date, time, ort.trim(), (note || "").trim() || null, id]
+    [date, time, ort, note, id]
   );
   const changes = diffText([
     ["Termin", fmtDateTime(existing.date, existing.time), fmtDateTime(date, time)],
@@ -475,10 +668,10 @@ app.put("/api/trainings/:id", requireLogin, requireAdmin, async (req, res) => {
   if (existing.date !== date || existing.time !== time) {
     await db.run("DELETE FROM notification_sent WHERE training_id = ?", [id]);
   }
-  try {
+  if (!existing.cancelled) try {
     await push.notifyTrainingChanged({
       before: existing,
-      after: { id, date, time, ort: ort.trim(), note: (note || "").trim() || null },
+      after: { id, date, time, ort, note, cancelled: 0 },
       actorId: req.playerId,
     });
   } catch (e) {
@@ -490,15 +683,45 @@ app.put("/api/trainings/:id", requireLogin, requireAdmin, async (req, res) => {
 app.delete("/api/trainings/:id", requireLogin, requireAdmin, async (req, res) => {
   const old = await db.get("SELECT * FROM trainings WHERE id = ?", [Number(req.params.id)]);
   const respCount = old ? await db.get("SELECT COUNT(*) AS c FROM responses WHERE training_id = ?", [old.id]) : null;
-  await db.run("DELETE FROM trainings WHERE id = ?", [Number(req.params.id)]);
   if (old) {
+    await db.batch([
+      ["DELETE FROM responses WHERE training_id = ?", [old.id]],
+      ["DELETE FROM training_guests WHERE training_id = ?", [old.id]],
+      ["DELETE FROM notification_sent WHERE training_id = ?", [old.id]],
+      ["DELETE FROM trainings WHERE id = ?", [old.id]],
+    ]);
     await logActivity(
       await actorOf(req),
       "verwaltung",
       `Training gelöscht: ${fmtDateTime(old.date, old.time)} Uhr, ${old.ort} (${respCount ? respCount.c : 0} Rückmeldungen mit entfernt)`
     );
-    try {
+    if (!old.cancelled) try {
       await push.notifyTrainingCancelled({ training: old, actorId: req.playerId });
+    } catch (e) {
+      console.error("Benachrichtigung (Absage) fehlgeschlagen:", e);
+    }
+  }
+  res.json({ ok: true });
+});
+
+// Training absagen (bleibt mit Hinweis "Abgesagt" sichtbar, Rueckmeldungen bleiben erhalten) bzw. wieder ansetzen
+app.post("/api/trainings/:id/cancel", requireLogin, requireAdmin, async (req, res) => {
+  const t = await db.get("SELECT * FROM trainings WHERE id = ?", [Number(req.params.id)]);
+  if (!t) return res.status(404).json({ error: "Training nicht gefunden." });
+  const cancelled = req.body.cancelled !== false;
+  const reason = cancelled ? str(req.body.reason, 200) || null : null;
+  await db.run("UPDATE trainings SET cancelled = ?, cancel_reason = ? WHERE id = ?", [cancelled ? 1 : 0, reason, t.id]);
+  if (cancelled !== !!t.cancelled) {
+    await logActivity(
+      await actorOf(req),
+      "verwaltung",
+      cancelled
+        ? `Training abgesagt: ${fmtDateTime(t.date, t.time)} Uhr, ${t.ort}${reason ? ` – Grund: ${clip(reason, 120)}` : ""}`
+        : `Training wieder angesetzt: ${fmtDateTime(t.date, t.time)} Uhr, ${t.ort}`
+    );
+    try {
+      if (cancelled) await push.notifyTrainingCancelled({ training: t, actorId: req.playerId, reason });
+      else await push.notifyTrainingChanged({ before: t, after: Object.assign({}, t, { cancelled: 0 }), actorId: req.playerId });
     } catch (e) {
       console.error("Benachrichtigung (Absage) fehlgeschlagen:", e);
     }
@@ -508,15 +731,17 @@ app.delete("/api/trainings/:id", requireLogin, requireAdmin, async (req, res) =>
 
 app.post("/api/trainings/:id/rsvp", requireLogin, async (req, res) => {
   const trainingId = Number(req.params.id);
-  const { status, reason } = req.body || {};
+  const { status } = req.body;
+  const reason = str(req.body.reason, 300);
   if (!["zusage", "vielleicht", "absage"].includes(status)) {
     return res.status(400).json({ error: "Ungueltiger Status." });
   }
-  if ((status === "vielleicht" || status === "absage") && (!reason || !reason.trim())) {
+  if ((status === "vielleicht" || status === "absage") && !reason) {
     return res.status(400).json({ error: "Bitte einen Grund angeben." });
   }
-  const training = await db.get("SELECT id, date, time, ort FROM trainings WHERE id = ?", [trainingId]);
+  const training = await db.get("SELECT id, date, time, ort, cancelled FROM trainings WHERE id = ?", [trainingId]);
   if (!training) return res.status(404).json({ error: "Training nicht gefunden." });
+  if (training.cancelled) return res.status(400).json({ error: "Dieses Training ist abgesagt." });
   const prevResponse = await db.get("SELECT status, reason FROM responses WHERE training_id = ? AND player_id = ?", [trainingId, req.playerId]);
 
   const trainingStart = viennaDateTimeToUtc(training.date, training.time);
@@ -525,7 +750,7 @@ app.post("/api/trainings/:id/rsvp", requireLogin, async (req, res) => {
     return res.status(400).json({ error: "Die Abstimmung ist geschlossen (weniger als 1 Stunde bis Trainingsbeginn)." });
   }
 
-  const cleanReason = reason && reason.trim() ? reason.trim() : null;
+  const cleanReason = reason || null;
   await db.run(
     `INSERT INTO responses (training_id, player_id, status, reason, updated_at)
      VALUES (?, ?, ?, ?, datetime('now'))
@@ -555,8 +780,7 @@ app.get("/api/trainings/:id/overview", requireLogin, async (req, res) => {
 
   // Ist "Gruende nur fuer Trainer" aktiv, bekommen normale Spieler Gruende anderer gar nicht erst
   // geliefert (nicht nur ausgeblendet) - den eigenen Grund sehen sie weiterhin.
-  const me = await db.get("SELECT is_admin FROM players WHERE id = ?", [req.playerId]);
-  const isAdmin = !!(me && me.is_admin);
+  const isAdmin = !!req.player.is_admin;
   const settings = await readSettings();
   const hideOthersReasons = settings.reasonsTrainerOnly && !isAdmin;
 
@@ -587,20 +811,22 @@ app.get("/api/trainings/:id/overview", requireLogin, async (req, res) => {
 app.post("/api/trainings/:id/rsvp-for/:playerId", requireLogin, requireAdmin, async (req, res) => {
   const trainingId = Number(req.params.id);
   const playerId = Number(req.params.playerId);
-  const { status, reason } = req.body || {};
+  const { status } = req.body;
+  const reason = str(req.body.reason, 300);
   if (!["zusage", "vielleicht", "absage"].includes(status)) {
     return res.status(400).json({ error: "Ungueltiger Status." });
   }
-  if ((status === "vielleicht" || status === "absage") && (!reason || !reason.trim())) {
+  if ((status === "vielleicht" || status === "absage") && !reason) {
     return res.status(400).json({ error: "Bitte einen Grund angeben." });
   }
-  const training = await db.get("SELECT id, date, time FROM trainings WHERE id = ?", [trainingId]);
+  const training = await db.get("SELECT id, date, time, cancelled FROM trainings WHERE id = ?", [trainingId]);
   if (!training) return res.status(404).json({ error: "Training nicht gefunden." });
+  if (training.cancelled) return res.status(400).json({ error: "Dieses Training ist abgesagt." });
   const player = await db.get("SELECT id, name FROM players WHERE id = ?", [playerId]);
   if (!player) return res.status(404).json({ error: "Spieler nicht gefunden." });
   const prevResponse = await db.get("SELECT status, reason FROM responses WHERE training_id = ? AND player_id = ?", [trainingId, playerId]);
 
-  const cleanReason = reason && reason.trim() ? reason.trim() : null;
+  const cleanReason = reason || null;
   await db.run(
     `INSERT INTO responses (training_id, player_id, status, reason, updated_at)
      VALUES (?, ?, ?, ?, datetime('now'))
@@ -620,27 +846,47 @@ app.post("/api/trainings/:id/rsvp-for/:playerId", requireLogin, requireAdmin, as
     );
   }
 
-  // Aktuelle Zaehler gleich mitliefern, damit das Frontend die Schnellansicht (Trainings-Tab)
-  // ohne einen zweiten Request synchron halten kann - bleibt dadurch schnell UND korrekt.
-  const freshResponses = await db.all("SELECT status FROM responses WHERE training_id = ?", [trainingId]);
-  const zusageCount = freshResponses.filter((r) => r.status === "zusage").length;
-  const vielleichtCount = freshResponses.filter((r) => r.status === "vielleicht").length;
-  const absageCount = freshResponses.filter((r) => r.status === "absage").length;
-
-  res.json({ ok: true, zusageCount, vielleichtCount, absageCount });
+  res.json(Object.assign({ ok: true }, await countsFor(trainingId)));
 });
+
+// Rueckmeldung eines Spielers wieder entfernen (zurueck auf "offen")
+app.delete("/api/trainings/:id/rsvp-for/:playerId", requireLogin, requireAdmin, async (req, res) => {
+  const trainingId = Number(req.params.id);
+  const playerId = Number(req.params.playerId);
+  const row = await db.get(
+    `SELECT r.status, p.name, t.date, t.time FROM responses r JOIN players p ON p.id = r.player_id
+     JOIN trainings t ON t.id = r.training_id WHERE r.training_id = ? AND r.player_id = ?`,
+    [trainingId, playerId]
+  );
+  if (row) {
+    await db.run("DELETE FROM responses WHERE training_id = ? AND player_id = ?", [trainingId, playerId]);
+    await logActivity(
+      await actorOf(req),
+      "rsvp",
+      `Trainer-Eintrag für ${row.name}: Rückmeldung entfernt für Training ${fmtDateTime(row.date, row.time)} (vorher: ${STATUS_LABEL[row.status]})`
+    );
+  }
+  res.json(Object.assign({ ok: true }, await countsFor(trainingId)));
+});
+
+// Aktuelle Zaehler gleich mitliefern: das Frontend bleibt ohne zweiten Aufruf richtig
+async function countsFor(trainingId) {
+  const rows = await db.all(`${COUNTS_SQL} WHERE r.training_id = ? GROUP BY r.training_id, r.status`, [trainingId]);
+  const of = (st) => { const x = rows.find((r) => r.status === st); return x ? Number(x.c) : 0; };
+  return { zusageCount: of("zusage"), vielleichtCount: of("vielleicht"), absageCount: of("absage") };
+}
 
 // ---------- Gastspieler pro Training (nur Zusage, kein eigener Login) ----------
 
 app.post("/api/trainings/:id/guests", requireLogin, requireAdmin, async (req, res) => {
   const trainingId = Number(req.params.id);
-  const { name } = req.body || {};
-  if (!name || !name.trim()) return res.status(400).json({ error: "Bitte einen Namen angeben." });
+  const name = str(req.body.name, 60);
+  if (!name) return res.status(400).json({ error: "Bitte einen Namen angeben." });
   const training = await db.get("SELECT id, date, time FROM trainings WHERE id = ?", [trainingId]);
   if (!training) return res.status(404).json({ error: "Training nicht gefunden." });
   const result = await db.run(
     "INSERT INTO training_guests (training_id, name) VALUES (?, ?)",
-    [trainingId, name.trim()]
+    [trainingId, name]
   );
   await logActivity(await actorOf(req), "verwaltung", `Gastspieler hinzugefügt: ${clip(name, 40)} (Training ${fmtDateTime(training.date, training.time)})`);
   res.json({ id: Number(result.lastInsertRowid) });
@@ -666,7 +912,7 @@ app.delete("/api/trainings/:id/guests/:guestId", requireLogin, requireAdmin, asy
 
 app.get("/api/stats", requireLogin, async (req, res) => {
   const players = await db.all("SELECT * FROM players ORDER BY name COLLATE NOCASE", []);
-  let trainings = await db.all("SELECT * FROM trainings", []);
+  let trainings = await db.all("SELECT * FROM trainings WHERE cancelled = 0", []); // abgesagte zaehlen nicht
   const responses = await db.all("SELECT * FROM responses", []);
 
   // Saison-Eingrenzung: per ?seasonId=<id> eine bestimmte Saison anzeigen, per ?all=1
@@ -680,7 +926,7 @@ app.get("/api/stats", requireLogin, async (req, res) => {
     if (req.query.seasonId) {
       activeSeason = seasons.find((s) => s.id === Number(req.query.seasonId)) || null;
     } else {
-      const todayStr = new Date().toISOString().slice(0, 10);
+      const todayStr = todayInVienna();
       activeSeason = findCurrentSeason(seasons, todayStr);
     }
     if (activeSeason) {
@@ -720,9 +966,9 @@ app.get("/api/stats", requireLogin, async (req, res) => {
     const byTraining = {};
     minePast.forEach((r) => { byTraining[r.training_id] = r.status; });
 
-    return { name: p.name, zusagen, vielleicht, absagen, offen: Math.max(offen, 0), quote, byTraining };
+    return { id: p.id, name: p.name, zusagen, vielleicht, absagen, offen: Math.max(offen, 0), quote, byTraining };
   });
-  rows.sort((a, b) => b.zusagen - a.zusagen);
+  rows.sort((a, b) => b.zusagen - a.zusagen || a.absagen - b.absagen);
 
   // Spalten fuer die Matrix: nur bereits stattgefundene Trainings, neuestes zuerst (wie im
   // Trainings-Tab ueblich chronologisch, hier aber bewusst umgekehrt, damit die aktuellsten
@@ -755,7 +1001,7 @@ function publicMatch(row) {
     opponent: row.opponent,
     opponentLogoUrl: row.opponent_logo_url,
     date: row.date,
-    time: row.time,
+    time: cleanTime(row.time) || row.time, // aeltere Eintraege wie "9:00" werden sonst nirgends angezeigt
     isHome: !!row.is_home,
     ort: row.ort,
     referee: row.referee,
@@ -769,46 +1015,74 @@ app.get("/api/matches", requireLogin, async (req, res) => {
   res.json({ matches: rows.map(publicMatch) });
 });
 
+function cleanMatch(body) {
+  const b = body && typeof body === "object" ? body : {};
+  return {
+    opponent: str(b.opponent, 80),
+    opponentLogoUrl: cleanUrl(b.opponentLogoUrl),
+    date: cleanDate(b.date),
+    time: cleanTime(b.time),
+    isHome: cleanBool(b.isHome) ? 1 : 0,
+    ort: str(b.ort, 120) || null,
+    referee: str(b.referee, 80) || null,
+    round: str(b.round, 60) || null,
+    note: str(b.note, 300) || null,
+  };
+}
+const INSERT_MATCH = `INSERT OR IGNORE INTO matches
+   (opponent, opponent_logo_url, date, time, is_home, ort, referee, round, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+const matchArgs = (m) => [m.opponent, m.opponentLogoUrl, m.date, m.time, m.isHome, m.ort, m.referee, m.round, m.note];
+
 app.post("/api/matches", requireLogin, requireAdmin, async (req, res) => {
-  const { opponent, opponentLogoUrl, date, time, isHome, ort, referee, round, note } = req.body || {};
-  if (!opponent || !opponent.trim() || !date || !time) {
+  const m = cleanMatch(req.body);
+  if (!m.opponent || !m.date || !m.time) {
     return res.status(400).json({ error: "Bitte Gegner, Datum und Uhrzeit angeben." });
   }
-  try {
-    const result = await db.run(
-      `INSERT OR IGNORE INTO matches
-         (opponent, opponent_logo_url, date, time, is_home, ort, referee, round, note)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        opponent.trim(),
-        (opponentLogoUrl || "").trim() || null,
-        date,
-        time,
-        isHome ? 1 : 0,
-        (ort || "").trim() || null,
-        (referee || "").trim() || null,
-        (round || "").trim() || null,
-        (note || "").trim() || null,
-      ]
-    );
-    const inserted = result.rowsAffected > 0;
-    if (inserted && req.headers["x-log-batch"] !== "1") {
-      await logActivity(
-        await actorOf(req),
-        "verwaltung",
-        `Spiel angelegt: ${matchLabel({ is_home: isHome ? 1 : 0, opponent: opponent.trim(), date, time })}`
-      );
-    }
-    res.json({ ok: true, inserted });
-  } catch (e) {
-    res.status(400).json({ error: "Konnte Spiel nicht speichern." });
+  const result = await db.run(INSERT_MATCH, matchArgs(m));
+  const inserted = result.rowsAffected > 0;
+  if (inserted && req.headers["x-log-batch"] !== "1") {
+    await logActivity(await actorOf(req), "verwaltung", `Spiel angelegt: ${matchLabel({ is_home: m.isHome, opponent: m.opponent, date: m.date, time: m.time })}`);
   }
+  res.json({ ok: true, inserted });
+});
+
+// Mehrere Spiele auf einmal (JSON-Liste). Ungueltige Eintraege werden mit ihrer Nummer zurueckgemeldet.
+app.post("/api/matches/import", requireLogin, requireAdmin, async (req, res) => {
+  const list = Array.isArray(req.body.matches) ? req.body.matches : [];
+  if (list.length === 0) return res.status(400).json({ error: "Die Liste ist leer." });
+  if (list.length > 100) return res.status(400).json({ error: "Höchstens 100 Spiele auf einmal." });
+  const valid = [];
+  const invalid = [];
+  list.forEach((item, i) => {
+    const m = cleanMatch(item);
+    const missing = [];
+    if (!m.opponent) missing.push("opponent");
+    if (!m.date) missing.push("date");
+    if (!m.time) missing.push("time");
+    if (!item || typeof item !== "object" || item.isHome === undefined) missing.push("isHome");
+    if (missing.length) invalid.push({ nr: i + 1, fields: missing });
+    else valid.push(m);
+  });
+  let created = 0;
+  if (valid.length) {
+    const results = await db.batch(valid.map((m) => [INSERT_MATCH, matchArgs(m)]));
+    created = results.reduce((n, r) => n + Number(r.rowsAffected), 0);
+  }
+  const skipped = valid.length - created;
+  if (created > 0) {
+    await logActivity(
+      await actorOf(req),
+      "verwaltung",
+      `Spielplan importiert: ${created} Spiele hinzugefügt` + (skipped ? `, ${skipped} bereits vorhanden übersprungen` : "") + (invalid.length ? `, ${invalid.length} ungültig` : "")
+    );
+  }
+  res.json({ created, skipped, invalid });
 });
 
 app.put("/api/matches/:id", requireLogin, requireAdmin, async (req, res) => {
   const id = Number(req.params.id);
-  const { opponent, opponentLogoUrl, date, time, isHome, ort, referee, round, note } = req.body || {};
-  if (!opponent || !opponent.trim() || !date || !time) {
+  const m = cleanMatch(req.body);
+  if (!m.opponent || !m.date || !m.time) {
     return res.status(400).json({ error: "Bitte Gegner, Datum und Uhrzeit angeben." });
   }
   const existing = await db.get("SELECT * FROM matches WHERE id = ?", [id]);
@@ -817,34 +1091,24 @@ app.put("/api/matches/:id", requireLogin, requireAdmin, async (req, res) => {
     await db.run(
       `UPDATE matches SET opponent = ?, opponent_logo_url = ?, date = ?, time = ?,
          is_home = ?, ort = ?, referee = ?, round = ?, note = ? WHERE id = ?`,
-      [
-        opponent.trim(),
-        (opponentLogoUrl || "").trim() || null,
-        date,
-        time,
-        isHome ? 1 : 0,
-        (ort || "").trim() || null,
-        (referee || "").trim() || null,
-        (round || "").trim() || null,
-        (note || "").trim() || null,
-        id,
-      ]
+      [...matchArgs(m), id]
     );
-    const changes = diffText([
-      ["Gegner", existing.opponent, opponent.trim()],
-      ["Termin", fmtDateTime(existing.date, existing.time), fmtDateTime(date, time)],
-      ["Heim/Auswärts", existing.is_home ? "Heim" : "Auswärts", isHome ? "Heim" : "Auswärts"],
-      ["Ort", existing.ort, ort],
-      ["Schiedsrichter", existing.referee, referee],
-      ["Runde", existing.round, round],
-      ["Notiz", existing.note, note],
-      ["Logo-Link", existing.opponent_logo_url, opponentLogoUrl],
-    ]);
-    if (changes) await logActivity(await actorOf(req), "verwaltung", `Spiel bearbeitet (${matchLabel(existing)}): ${changes}`);
-    res.json({ ok: true });
   } catch (e) {
-    res.status(400).json({ error: "Konnte Spiel nicht speichern (evtl. gibt es dieses Datum/Uhrzeit/Gegner schon)." });
+    if (!/unique/i.test(String(e && e.message))) throw e;
+    return res.status(400).json({ error: "Konnte Spiel nicht speichern (evtl. gibt es dieses Datum/Uhrzeit/Gegner schon)." });
   }
+  const changes = diffText([
+    ["Gegner", existing.opponent, m.opponent],
+    ["Termin", fmtDateTime(existing.date, existing.time), fmtDateTime(m.date, m.time)],
+    ["Heim/Auswärts", existing.is_home ? "Heim" : "Auswärts", m.isHome ? "Heim" : "Auswärts"],
+    ["Ort", existing.ort, m.ort],
+    ["Schiedsrichter", existing.referee, m.referee],
+    ["Runde", existing.round, m.round],
+    ["Notiz", existing.note, m.note],
+    ["Logo-Link", existing.opponent_logo_url, m.opponentLogoUrl],
+  ]);
+  if (changes) await logActivity(await actorOf(req), "verwaltung", `Spiel bearbeitet (${matchLabel(existing)}): ${changes}`);
+  res.json({ ok: true });
 });
 
 app.delete("/api/matches/:id", requireLogin, requireAdmin, async (req, res) => {
@@ -920,8 +1184,7 @@ async function readPrefs(playerId) {
 // Fuer jeden angemeldeten Spieler: Ist die Funktion nutzbar, welcher Schluessel, welche Arten sind eingeschaltet, eigene Schalter
 app.get("/api/push/config", requireLogin, async (req, res) => {
   const cfg = await push.readConfig();
-  const me = await db.get("SELECT is_admin FROM players WHERE id = ?", [req.playerId]);
-  const isAdmin = !!(me && me.is_admin);
+  const isAdmin = !!req.player.is_admin;
   const types = { reminder: cfg.reminder.enabled, change: cfg.change.enabled, summary: cfg.summary.enabled && isAdmin };
   const vapid = await push.getVapid();
   res.json({
@@ -1022,5 +1285,15 @@ async function handleTick(req, res) {
 }
 app.get("/api/cron/tick", handleTick);
 app.post("/api/cron/tick", handleTick);
+
+app.use("/api", (req, res) => res.status(404).json({ error: "Unbekannte Adresse." }));
+
+// Letztes Netz: unerwartete Fehler werden protokolliert und sauber beantwortet, statt die Anfrage haengen zu lassen
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  if (err && err.type === "entity.parse.failed") return res.status(400).json({ error: "Ungültige Anfrage." });
+  console.error("Unerwarteter Fehler:", req.method, req.path, err);
+  res.status(500).json({ error: "Da ist etwas schiefgelaufen. Bitte noch einmal versuchen." });
+});
 
 module.exports = app;

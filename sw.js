@@ -1,12 +1,14 @@
-const CACHE_NAME = "trainingsplaner-v25";
+const CACHE_NAME = "trainingsplaner-v30";
 const SHELL_FILES = [
   "/",
   "/style.css",
   "/app.js",
   "/i18n.js",
   "/manifest.json",
+  "/fonts/sofia-sans.woff2",
+  "/fonts/sofia-sans-condensed.woff2",
+  "/icons/club-logo.png",
   "/icons/icon-192.png",
-  "/icons/icon-512.png",
 ];
 
 self.addEventListener("install", (event) => {
@@ -25,24 +27,27 @@ self.addEventListener("activate", (event) => {
   self.clients.claim();
 });
 
-// API-Aufrufe: immer aus dem Netz (aktuelle Daten). Statische Dateien: Netz zuerst, sonst Cache.
+// API-Aufrufe: immer aus dem Netz (aktuelle Daten). Eigene Dateien: Netz zuerst, sonst Cache.
+// Fremde Bilder (z. B. Gegner-Logos) laufen unveraendert am Cache vorbei.
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
-  if (event.request.method !== "GET") return;
+  if (event.request.method !== "GET" || url.origin !== self.location.origin) return;
 
   if (url.pathname.startsWith("/api/")) {
-    event.respondWith(fetch(event.request).catch(() => new Response(JSON.stringify({ error: "Offline" }), { status: 503 })));
+    event.respondWith(fetch(event.request).catch(() => new Response(JSON.stringify({ error: "Offline" }), { status: 503, headers: { "Content-Type": "application/json" } })));
     return;
   }
 
   event.respondWith(
     fetch(event.request)
       .then((res) => {
-        const copy = res.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+        if (res.ok) { // Fehlerseiten nie merken
+          const copy = res.clone();
+          event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy)).catch(() => {}));
+        }
         return res;
       })
-      .catch(() => caches.match(event.request))
+      .catch(async () => (await caches.match(event.request)) || (event.request.mode === "navigate" && (await caches.match("/"))) || Response.error())
   );
 });
 

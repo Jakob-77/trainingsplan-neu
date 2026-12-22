@@ -34,13 +34,23 @@ const ERRORS = {
   "Ungültige Anfrage.": "Invalid request.",
   "Tick fehlgeschlagen.": "Check failed.",
   "Ungültige Sprache.": "Invalid language.",
+  "Zu viele Versuche. Bitte in 15 Minuten noch einmal probieren.": "Too many attempts. Please try again in 15 minutes.",
+  "Das neue Passwort braucht mindestens 6 Zeichen.": "The new password needs at least 6 characters.",
+  "Das bisherige Passwort stimmt nicht.": "The current password is wrong.",
+  "Dein eigenes Passwort änderst du unter „Profil“.": "Change your own password under “Profile”.",
+  "Höchstens 150 Termine auf einmal.": "At most 150 dates at once.",
+  "Höchstens 100 Spiele auf einmal.": "At most 100 matches at once.",
+  "Die Liste ist leer.": "The list is empty.",
+  "Dieses Training ist abgesagt.": "This training has been cancelled.",
+  "Unbekannte Adresse.": "Unknown address.",
+  "Da ist etwas schiefgelaufen. Bitte noch einmal versuchen.": "Something went wrong. Please try again.",
   // aus push.js
   "Ungültige Einstellungen.": "Invalid settings.",
   "Für Änderungen gibt es keine Vorlaufzeit.": "Changes have no lead time.",
   "Die Vorlaufzeit muss eine ganze Zahl zwischen 1 und 72 Stunden sein.": "The lead time must be a whole number between 1 and 72 hours.",
   "Benachrichtigungen sind auf dem Server nicht verfügbar.": "Notifications are not available on the server.",
   "Unbekannte Art von Benachrichtigung.": "Unknown kind of notification.",
-  "Auf deinem Konto ist noch kein Gerät für Benachrichtigungen angemeldet. Aktiviere sie zuerst im Reiter „Trainings“ ganz unten.": "No device is registered for notifications on your account yet. Turn them on first in the “Trainings” tab at the very bottom.",
+  "Auf deinem Konto ist noch kein Gerät für Benachrichtigungen angemeldet. Aktiviere sie zuerst im Reiter „Profil“.": "No device is registered for notifications on your account yet. Turn them on first in the “Profile” tab.",
 };
 const ERROR_PATTERNS = [
   [/^Der Zeitraum überschneidet sich mit "(.*)"\.$/, (m) => `The period overlaps with “${m[1]}”.`],
@@ -85,6 +95,12 @@ const LOG_PHRASES = [
   ["Training angelegt:", "Training created:"],
   ["Training bearbeitet", "Training edited"],
   ["Training gelöscht:", "Training deleted:"],
+  ["Training abgesagt:", "Training cancelled:"],
+  ["Training wieder angesetzt:", "Training reinstated:"],
+  ["Rückmeldung entfernt für Training", "response removed for training"],
+  ["Passwort zurückgesetzt:", "Password reset:"],
+  ["Passwort geändert", "Password changed"],
+  ["Name geändert:", "Name changed:"],
   ["Trainer-Eintrag für", "Coach entry for"],
   ["Zusage für Training", "Going for training"],
   ["Vielleicht für Training", "Maybe for training"],
@@ -139,7 +155,7 @@ function translateLog(text) {
   for (const [de, en] of LOG_PHRASES) if (out.includes(de)) out = out.split(de).join(en);
   out = out.replace(/(\d+) von (\d+) Geräten/g, "$1 of $2 devices").replace(/teilweise von (\d+) Geräten/g, "partially of $1 devices");
   out = out.replace(/\b(Mo|Di|Mi|Do|Fr|Sa|So)\. (?=\d\d\.\d\d\.)/g, (m, d) => WD[d + "."] + " ");
-  out = out.replace(/ Uhr\b/g, "");
+  out = out.replace(/(\d\d:\d\d) Uhr\b/g, "$1");
   return out;
 }
 
